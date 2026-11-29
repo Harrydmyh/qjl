@@ -781,26 +781,22 @@ def dump_xlsx(payload, path):
 
 # ---------------------------------------------------------------- 6. 写合集
 def publish_collection_pin(session, headers, gh, cid):
-    """新建合集后：勾选展示到主页资源位 + 置顶。"""
+    """新建合集后：勾选展示到主页资源位（不再置顶）。"""
     if not cid:
         return
     try:
         cid_int = int(cid)
     except Exception:
         return
-    for path, body, label in (
-        ("/ghome-feed/act_collection/act_collection_stick_opt",
-         {"ghId": gh, "actCollectionId": cid_int, "stickyOperation": True},
-         "展示到主页资源位"),
-        ("/ghome-feed/act_collection/act_collection_set_2_top",
-         {"ghId": gh, "actCollectionId": cid_int, "topOperation": True},
-         "置顶"),
-    ):
-        try:
-            res = session.post(core.BASE_URL + path, json=body, headers=headers, timeout=20).json()
-            log(f"合集 {cid_int} {label}：{res.get('code')} {res.get('data')}")
-        except Exception as e:
-            log(f"合集 {cid_int} {label}失败：{e}")
+    try:
+        res = session.post(
+            core.BASE_URL + "/ghome-feed/act_collection/act_collection_stick_opt",
+            json={"ghId": gh, "actCollectionId": cid_int, "stickyOperation": True},
+            headers=headers, timeout=20,
+        ).json()
+        log(f"合集 {cid_int} 展示到主页资源位：{res.get('code')} {res.get('data')}")
+    except Exception as e:
+        log(f"合集 {cid_int} 展示到主页资源位失败：{e}")
 
 
 def create_collection(session, headers, title, act_ids):
