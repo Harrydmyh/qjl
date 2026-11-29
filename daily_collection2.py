@@ -427,7 +427,7 @@ def main():
     a = ap.parse_args()
 
     today = datetime.date.today()
-    title = a.title or f"服饰美妆日间集市{today.month}.{today.day}"
+    title = a.title or f"{today.month}.{today.day}服饰美妆日间集市"
 
     done = {}
     try:

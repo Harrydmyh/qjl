@@ -51,9 +51,9 @@ ACCOUNTS = {
 }
 
 SLOTS = {
-    "morning": {"label": "晨间", "suffix": "晨间", "start": (-1, 6, 0),
+    "morning": {"label": "晨间", "suffix": "昨日热点", "start": (-1, 6, 0),
                 "end": (0, 6, 0), "yesterday": True, "uv": None},
-    "noon": {"label": "午间", "suffix": "午间", "start": (0, 6, 0),
+    "noon": {"label": "午间", "suffix": "午间好物", "start": (0, 6, 0),
              "end": (0, 12, 30), "yesterday": False, "uv": 0.50},
 }
 
