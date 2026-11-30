@@ -19,6 +19,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
+import analytics_service
 import core
 
 DATA_DIR = Path(__file__).parent / "data"
@@ -1008,6 +1009,113 @@ async def auto_download(file: str = ""):
         headers=headers,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         filename=file_name,
+    )
+
+
+@app.get("/analytics", response_class=HTMLResponse)
+async def analytics_page():
+    p = Path(__file__).parent / "analytics.html"
+    if not p.exists():
+        raise HTTPException(404, "analytics.html not found")
+    return HTMLResponse(p.read_text(encoding="utf-8"))
+
+
+@app.get("/api/analytics/dashboard")
+async def api_analytics_dashboard(
+    stage: str = "today",
+    begin_date: str = "",
+    end_date: str = "",
+    leader_order: str = "orderNum",
+    goods_order: str = "buyQuantity",
+    supplier_stat_limit: int = 30,
+    gh_id: str = "",
+):
+    cfg = load_config()
+    if gh_id.strip():
+        cfg = dict(cfg, gh_id=gh_id.strip())
+    return await asyncio.to_thread(
+        analytics_service.fetch_dashboard,
+        cfg,
+        stage,
+        begin_date,
+        end_date,
+        leader_order,
+        goods_order,
+        supplier_stat_limit,
+    )
+
+
+@app.get("/api/analytics/supplier-detail")
+async def api_analytics_supplier_detail(
+    superior_gh_id: str,
+    stage: str = "today",
+    begin_date: str = "",
+    end_date: str = "",
+    page_size: int = 20,
+    gh_id: str = "",
+):
+    cfg = load_config()
+    target_gh = gh_id.strip() or cfg.get("gh_id", "")
+    if not cfg.get("auth_token") or not target_gh:
+        return {"ok": False, "msg": "请先在配置中填写 auth_token 和 gh_id"}
+    begin_utc, end_utc = analytics_service._resolve_time_range(stage, begin_date, end_date)
+    session = core.make_session()
+    headers = core.make_headers(cfg)
+    return await asyncio.to_thread(
+        analytics_service.fetch_supplier_detail,
+        session,
+        headers,
+        target_gh,
+        superior_gh_id,
+        begin_utc,
+        end_utc,
+        page_size,
+    )
+
+
+class AnalyticsExportReq(BaseModel):
+    stage: str = "today"
+    begin_date: str = ""
+    end_date: str = ""
+    leader_order: str = "orderNum"
+    goods_order: str = "buyQuantity"
+    gh_id: str = ""
+    dashboard: Optional[dict] = None
+
+
+@app.post("/api/analytics/export")
+async def api_analytics_export(req: AnalyticsExportReq = AnalyticsExportReq()):
+    data = req.dashboard
+    if not (isinstance(data, dict) and data.get("ok")):
+        cfg = load_config()
+        if req.gh_id.strip():
+            cfg = dict(cfg, gh_id=req.gh_id.strip())
+        data = await asyncio.to_thread(
+            analytics_service.fetch_dashboard,
+            cfg,
+            req.stage,
+            req.begin_date,
+            req.end_date,
+            req.leader_order,
+            req.goods_order,
+            30,
+        )
+        if not data.get("ok"):
+            raise HTTPException(400, data.get("msg") or "拉取实时数据失败，无法生成报表")
+
+    xlsx_bytes = await asyncio.to_thread(analytics_service.build_excel_report, data)
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    stage_lbl = data.get("stage_label") or req.stage
+    filename = f"群接龙经营报表_{stage_lbl}_{ts}.xlsx"
+    encoded_name = quote(filename)
+    headers = {
+        "Content-Disposition": f"attachment; filename*=UTF-8''{encoded_name}",
+        "Access-Control-Expose-Headers": "Content-Disposition",
+    }
+    return StreamingResponse(
+        iter([xlsx_bytes]),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers=headers,
     )
 
 

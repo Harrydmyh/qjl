@@ -1,0 +1,965 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>实时经营看板 · 供应商 / 团长 / 产品</title>
+<style>
+  :root {
+    --bg: #f6f8f7; --card: #ffffff; --line: #e2e8e4; --ink: #192620; --dim: #64746b;
+    --green: #1f6f4a; --green-light: #e8f5ee; --green-border: #9dd8bb;
+    --red: #c0392b; --red-light: #fbeeed;
+    --amber: #b7791f; --amber-light: #fef5e7;
+    --blue: #2b6cb0; --blue-light: #edf4fc;
+    --purple: #6b46c1; --purple-light: #f3eefe;
+    --radius: 10px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 13.5px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  .wrap { max-width: 1200px; margin: 0 auto; padding: 14px 16px 48px; }
+  a { color: var(--green); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+
+  .top-bar {
+    display: flex; align-items: center; justify-content: space-between;
+    flex-wrap: wrap; gap: 10px; margin-bottom: 12px;
+  }
+  .top-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  h1 { font-size: 18px; font-weight: 700; margin: 0; display: flex; align-items: center; gap: 8px; }
+  .actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+  button {
+    font-family: inherit; font-size: 13px; font-weight: 500;
+    padding: 6px 14px; border-radius: 7px; border: 1px solid var(--line);
+    background: #fff; color: var(--ink); cursor: pointer; transition: all .15s;
+    display: inline-flex; align-items: center; gap: 5px;
+  }
+  button:hover { border-color: #bdc8c1; background: #fafbfc; }
+  button.primary { background: var(--green); border-color: var(--green); color: #fff; }
+  button.primary:hover { background: #185a3c; }
+  button.secondary { background: #f0f5f2; border-color: var(--green-border); color: var(--green); }
+  button.secondary:hover { background: var(--green-light); }
+  button.sm { padding: 4px 10px; font-size: 12px; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  .btn-link { font-size: 12.5px; color: var(--dim); padding: 5px 8px; }
+  .btn-link:hover { color: var(--ink); }
+
+  .filter-bar {
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 10px 14px; margin-bottom: 12px;
+    display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;
+  }
+  .stage-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .pill {
+    padding: 5px 12px; border-radius: 20px; border: 1px solid var(--line);
+    background: #fff; color: var(--dim); font-size: 12.5px; cursor: pointer;
+  }
+  .pill:hover { border-color: var(--green-border); color: var(--ink); }
+  .pill.active { background: var(--green); border-color: var(--green); color: #fff; font-weight: 600; }
+
+  .date-range { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12.5px; color: var(--dim); }
+  input[type="date"], input[type="text"], select {
+    font-family: inherit; font-size: 12.5px; padding: 5px 9px;
+    border: 1px solid var(--line); border-radius: 6px; background: #fff; color: var(--ink);
+  }
+  input[type="text"]:focus, input[type="date"]:focus, select:focus {
+    outline: none; border-color: var(--green);
+  }
+
+  .alert {
+    padding: 10px 14px; border-radius: var(--radius); margin-bottom: 12px; font-size: 13px;
+    display: none; align-items: center; justify-content: space-between; gap: 10px;
+  }
+  .alert.error { display: flex; background: var(--red-light); border: 1px solid #f1c5c0; color: var(--red); }
+  .alert.info { display: flex; background: var(--blue-light); border: 1px solid #c3daf6; color: var(--blue); }
+
+  .kpi-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+    gap: 10px; margin-bottom: 12px;
+  }
+  .kpi-card {
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 12px 14px;
+  }
+  .kpi-lbl { font-size: 12px; color: var(--dim); margin-bottom: 4px; }
+  .kpi-val { font-size: 20px; font-weight: 700; color: var(--ink); font-family: ui-monospace, Menlo, monospace; }
+  .kpi-sub { font-size: 11.5px; color: var(--dim); margin-top: 3px; }
+
+  .card {
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 14px 16px; margin-bottom: 12px;
+  }
+  .card-head {
+    display: flex; align-items: center; justify-content: space-between;
+    flex-wrap: wrap; gap: 10px; margin-bottom: 10px;
+  }
+  .card-title { font-size: 15px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+  .card-sub { font-size: 12px; color: var(--dim); }
+
+  .advice-list { margin: 0; padding-left: 18px; color: var(--ink); }
+  .advice-list li { margin-bottom: 5px; }
+
+  .macro-strip {
+    display: flex; flex-wrap: wrap; gap: 14px; padding: 10px 12px;
+    background: #f9fbfa; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 10px;
+  }
+  .macro-item { font-size: 12.5px; color: var(--dim); }
+  .macro-item b { color: var(--ink); font-size: 14px; margin-left: 4px; }
+
+  .tabs { display: flex; gap: 6px; border-bottom: 1px solid var(--line); margin-bottom: 12px; flex-wrap: wrap; }
+  .tab-btn {
+    padding: 8px 14px; border: none; border-bottom: 2px solid transparent;
+    background: transparent; color: var(--dim); font-weight: 600; border-radius: 0; cursor: pointer;
+  }
+  .tab-btn:hover { color: var(--ink); background: transparent; }
+  .tab-btn.active { color: var(--green); border-bottom-color: var(--green); }
+  .tab-panel { display: none; }
+  .tab-panel.active { display: block; }
+
+  .toolbar {
+    display: flex; align-items: center; justify-content: space-between;
+    flex-wrap: wrap; gap: 8px; margin-bottom: 10px;
+  }
+  .toolbar-left, .toolbar-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: middle; }
+  th { background: #f8faf9; color: var(--dim); font-weight: 600; font-size: 12px; white-space: nowrap; }
+  tr:hover td { background: #fbfdfc; }
+  .num { text-align: right; font-family: ui-monospace, Menlo, monospace; }
+
+  .entity-cell { display: flex; align-items: center; gap: 8px; min-width: 160px; }
+  .avatar { width: 28px; height: 28px; border-radius: 6px; object-fit: cover; background: #edf1ef; flex: 0 0 auto; }
+
+  .badge {
+    display: inline-block; padding: 2px 7px; border-radius: 12px; font-size: 11.5px; font-weight: 600;
+  }
+  .badge-S { background: var(--purple-light); color: var(--purple); }
+  .badge-A { background: var(--green-light); color: var(--green); }
+  .badge-B { background: var(--blue-light); color: var(--blue); }
+  .badge-C { background: var(--amber-light); color: var(--amber); }
+  .badge-ok { background: var(--green-light); color: var(--green); }
+  .badge-warn { background: var(--amber-light); color: var(--amber); }
+  .badge-err { background: var(--red-light); color: var(--red); }
+
+  .kpi-card.danger-card { border-color: #e57373; background: #fff8f8; }
+  .kpi-card.danger-card .kpi-val { color: var(--red); }
+  tr.row-overdue td { background: #fff5f5 !important; }
+  tr.row-overdue:hover td { background: #ffebeb !important; }
+
+  .score-bar { display: inline-flex; align-items: center; gap: 6px; min-width: 90px; }
+  .score-track { width: 52px; height: 6px; background: #e8eeea; border-radius: 4px; overflow: hidden; }
+  .score-fill { height: 100%; background: var(--green); }
+
+  .advice-cell { max-width: 320px; font-size: 12px; color: var(--dim); line-height: 1.45; }
+
+  /* Modal */
+  .modal-bg {
+    position: fixed; inset: 0; background: rgba(15, 25, 20, .45);
+    display: none; align-items: center; justify-content: center; z-index: 999; padding: 16px;
+  }
+  .modal-bg.open { display: flex; }
+  .modal {
+    background: #fff; border-radius: 12px; width: 100%; max-width: 780px;
+    max-height: 85vh; display: flex; flex-direction: column; overflow: hidden;
+    box-shadow: 0 18px 48px rgba(0,0,0,.18);
+  }
+  .modal-hd {
+    padding: 12px 16px; border-bottom: 1px solid var(--line);
+    display: flex; align-items: center; justify-content: space-between; font-weight: 700; font-size: 15px;
+  }
+  .modal-bd { padding: 14px 16px; overflow-y: auto; }
+
+  #toast {
+    position: fixed; bottom: 20px; right: 20px; background: #192620; color: #fff;
+    padding: 9px 14px; border-radius: 8px; font-size: 13px; display: none; z-index: 1000;
+  }
+</style>
+</head>
+<body>
+<div id="toast"></div>
+
+<div class="wrap">
+  <div class="top-bar">
+    <div class="top-left">
+      <h1>实时经营看板 · 供应商 / 团长 / 产品</h1>
+      <span class="card-sub" id="updatedAt">尚未查询</span>
+    </div>
+    <div class="actions">
+      <select id="accountSelect" title="切换群接龙账号" style="font-weight:600;">
+        <option value="PspU4o9_bsxkBH0_6c6cef00" selected>账号：汤团</option>
+        <option value="PsHHJN8_bsMtSbS_b09f0984">账号：汤团2</option>
+      </select>
+      <a href="/" class="btn-link">← 主开团页</a>
+      <a href="/auto" class="btn-link">自动开团</a>
+      <button id="btnRefresh">立即实时查询</button>
+      <button class="primary" id="btnExport">生成并导出 Excel 报表</button>
+    </div>
+  </div>
+
+  <div class="filter-bar">
+    <div class="stage-pills" id="stagePills">
+      <button class="pill active" data-stage="today">今日实时</button>
+      <button class="pill" data-stage="yesterday">昨日</button>
+      <button class="pill" data-stage="7d">近7天</button>
+      <button class="pill" data-stage="30d">近30天</button>
+      <button class="pill" data-stage="all">累计 / 近90天</button>
+    </div>
+    <div class="date-range">
+      <span>供应商自定义区间：</span>
+      <input type="date" id="beginDate">
+      <span>至</span>
+      <input type="date" id="endDate">
+      <button class="sm secondary" id="btnApplyDate">按日期查</button>
+    </div>
+  </div>
+
+  <div class="alert error" id="errBox">
+    <span id="errMsg"></span>
+    <a href="/" style="color:inherit;text-decoration:underline;white-space:nowrap;">去主开团页更新 Token →</a>
+  </div>
+
+  <div class="alert error" id="asWarnBox" style="font-weight:600;">
+    <span id="asWarnMsg"></span>
+    <button class="sm" style="border-color:#e57373;color:var(--red);background:#fff;" onclick="jumpToOverdueAs()">立即查看超5小时售后 →</button>
+  </div>
+
+  <!-- KPI 概览 -->
+  <div class="kpi-grid" id="kpiGrid">
+    <div class="kpi-card"><div class="kpi-lbl">销售额</div><div class="kpi-val" id="kSales">--</div><div class="kpi-sub" id="kReal">实付: --</div></div>
+    <div class="kpi-card"><div class="kpi-lbl">预估净收入</div><div class="kpi-val" id="kIncome">--</div><div class="kpi-sub" id="kComm">佣金收/支: --</div></div>
+    <div class="kpi-card"><div class="kpi-lbl">订单 / 退款数据</div><div class="kpi-val" id="kOrders">--</div><div class="kpi-sub" id="kRefund">退款: --</div></div>
+    <div class="kpi-card" id="cardAs"><div class="kpi-lbl">销售售后监控</div><div class="kpi-val" id="kAsActive">--</div><div class="kpi-sub" id="kAsSub">超5小时预警: --</div></div>
+    <div class="kpi-card"><div class="kpi-lbl">访客 / 转化率</div><div class="kpi-val" id="kConv">--</div><div class="kpi-sub" id="kUv">访客UV: --</div></div>
+    <div class="kpi-card"><div class="kpi-lbl">客单价 / 买家数</div><div class="kpi-val" id="kCustomPrice">--</div><div class="kpi-sub" id="kBuyers">买家: --</div></div>
+    <div class="kpi-card"><div class="kpi-lbl">今日实时成交</div><div class="kpi-val" id="kDailyIncome">--</div><div class="kpi-sub" id="kDailyOrders">今日实时单量: --</div></div>
+  </div>
+
+  <!-- 下游活跃度大盘 & 维护建议 -->
+  <div class="card">
+    <div class="card-head">
+      <div class="card-title">下游团长活跃度大盘 & 运营维护建议</div>
+      <div class="card-sub" id="tierSummary">S: -- | A: -- | B: -- | C: --</div>
+    </div>
+    <div class="macro-strip" id="macroStrip">
+      <div class="macro-item">下游总团长<b id="mTotal">--</b></div>
+      <div class="macro-item">已开团<b id="mOpen">--</b></div>
+      <div class="macro-item">未开团<b id="mNoOpen">--</b></div>
+      <div class="macro-item">有出单<b id="mHasOrder">--</b></div>
+      <div class="macro-item">开团率<b id="mOpenRate">--</b></div>
+      <div class="macro-item">出单率<b id="mOrderRate">--</b></div>
+      <div class="macro-item">新增团长<b id="mNew">--</b></div>
+    </div>
+    <ul class="advice-list" id="macroAdviceList">
+      <li style="color:var(--dim)">加载中…</li>
+    </ul>
+  </div>
+
+  <!-- 多维度数据 Tab -->
+  <div class="card">
+    <div class="tabs">
+      <button class="tab-btn active" data-tab="leaders">下游团长销售与活跃度 (<span id="cntLeaders">0</span>)</button>
+      <button class="tab-btn" data-tab="suppliers">供应商采购与退款售后 (<span id="cntSuppliers">0</span>)</button>
+      <button class="tab-btn" data-tab="goods">产品排行数据 (<span id="cntGoods">0</span>)</button>
+      <button class="tab-btn" data-tab="aftersales">售后与退款明细 (<span id="cntAfterSales">0</span>) <span class="badge badge-err" id="badgeAsOverdue" style="display:none"></span></button>
+    </div>
+
+    <!-- Tab 1: 下游团长 -->
+    <div class="tab-panel active" id="tab-leaders">
+      <div class="toolbar">
+        <div class="toolbar-left">
+          <input type="text" id="searchLeader" placeholder="搜索团长名称…">
+          <select id="filterTier">
+            <option value="">全部分层</option>
+            <option value="S">S级 核心头部</option>
+            <option value="A">A级 活跃骨干</option>
+            <option value="B">B级 潜力成长</option>
+            <option value="C">C级 沉睡预警</option>
+          </select>
+        </div>
+        <div class="toolbar-right">
+          <span class="card-sub">排序：</span>
+          <select id="leaderOrder">
+            <option value="orderNum">按订单数</option>
+            <option value="helpGmv">按帮卖GMV</option>
+          </select>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>团长</th>
+              <th class="num">订单数</th>
+              <th class="num">总GMV(元)</th>
+              <th class="num">帮卖GMV(元)</th>
+              <th class="num">佣金(元)</th>
+              <th class="num">开团数</th>
+              <th class="num">单团均GMV</th>
+              <th>今日动销</th>
+              <th>活跃度指数</th>
+              <th>维护建议</th>
+            </tr>
+          </thead>
+          <tbody id="tbodyLeaders"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Tab 2: 供应商 -->
+    <div class="tab-panel" id="tab-suppliers">
+      <div class="toolbar">
+        <div class="toolbar-left">
+          <input type="text" id="searchSupplier" placeholder="搜索供应商名称…">
+          <span class="card-sub" id="supplierSummaryText"></span>
+        </div>
+        <div class="toolbar-right">
+          <span class="card-sub">默认展示前30家实时履约与采购金额，点击任意行可查最新订单</span>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>供应商名称</th>
+              <th class="num">累计订单数</th>
+              <th class="num">采购金额</th>
+              <th class="num">订单退款额</th>
+              <th>状态</th>
+              <th class="num">待发货</th>
+              <th class="num">已发货</th>
+              <th class="num">异常物流</th>
+              <th class="num">已超时 / 即将超时</th>
+              <th class="num">退款/取消(待退)</th>
+              <th class="num">售后单(超5h)</th>
+              <th class="num">售后退款额</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="tbodySuppliers"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Tab 3: 产品排行 -->
+    <div class="tab-panel" id="tab-goods">
+      <div class="toolbar">
+        <div class="toolbar-left">
+          <input type="text" id="searchGoods" placeholder="搜索商品名称…">
+        </div>
+        <div class="toolbar-right">
+          <span class="card-sub">排序：</span>
+          <select id="goodsOrder">
+            <option value="buyQuantity">按销量</option>
+            <option value="gmv">按GMV</option>
+          </select>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>商品</th>
+              <th class="num">销量</th>
+              <th class="num">GMV(元)</th>
+              <th class="num">访客UV</th>
+              <th class="num">转化率</th>
+              <th class="num">复购人数</th>
+              <th>最新统计时间</th>
+            </tr>
+          </thead>
+          <tbody id="tbodyGoods"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- Tab 4: 售后与退款明细 -->
+    <div class="tab-panel" id="tab-aftersales">
+      <div class="toolbar">
+        <div class="toolbar-left">
+          <input type="text" id="searchAs" placeholder="搜索商品/供应商/团长/订单号…">
+          <select id="filterAs">
+            <option value="">全部进行中售后</option>
+            <option value="overdue5h">仅看超5小时红色预警（待我处理）</option>
+            <option value="pending">仅看待我处理</option>
+            <option value="1">仅退款</option>
+            <option value="2">退货退款</option>
+            <option value="exc:timedOut">超时订单</option>
+            <option value="exc:aboutToTimeOut">即将超时订单</option>
+            <option value="exc:longUncollected">长时间未揽收 (&gt;24h)</option>
+            <option value="exc:abnormalLogistics">物流异常订单</option>
+          </select>
+        </div>
+        <div class="toolbar-right">
+          <span class="card-sub" id="asSummaryText"></span>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>时效提醒</th>
+              <th>售后状态 / 类型</th>
+              <th>申请时间</th>
+              <th>商品信息</th>
+              <th class="num">退款 / 订单额</th>
+              <th>上游供应商</th>
+              <th>下游团长</th>
+              <th>买家 / 原因</th>
+              <th>单号</th>
+            </tr>
+          </thead>
+          <tbody id="tbodyAfterSales"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 供应商详情弹窗 -->
+<div class="modal-bg" id="supModal">
+  <div class="modal">
+    <div class="modal-hd">
+      <span id="supModalTitle">供应商履约明细</span>
+      <button class="sm" onclick="closeModal()">关闭</button>
+    </div>
+    <div class="modal-bd" id="supModalBody">加载中…</div>
+  </div>
+</div>
+
+<script>
+const ACCESS_KEY = new URLSearchParams(location.search).get('k') || '';
+let currentStage = 'today';
+let lastDashboard = null;
+
+function apiUrl(path) {
+  if (!ACCESS_KEY) return path;
+  const sep = path.includes('?') ? '&' : '?';
+  return path + sep + 'k=' + encodeURIComponent(ACCESS_KEY);
+}
+
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.style.display = 'block';
+  clearTimeout(window._tTimer);
+  window._tTimer = setTimeout(() => { el.style.display = 'none'; }, 2800);
+}
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({
+    '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+  }[c]));
+}
+
+function fmtMoney(v) {
+  const n = Number(v || 0);
+  return '¥' + n.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+async function loadDashboard() {
+  const btn = document.getElementById('btnRefresh');
+  btn.disabled = true;
+  btn.textContent = '查询中…';
+  document.getElementById('errBox').classList.remove('error');
+
+  const beginDate = document.getElementById('beginDate').value;
+  const endDate = document.getElementById('endDate').value;
+  const leaderOrder = document.getElementById('leaderOrder').value;
+  const goodsOrder = document.getElementById('goodsOrder').value;
+  const ghId = document.getElementById('accountSelect').value;
+
+  const qs = new URLSearchParams({
+    stage: currentStage,
+    begin_date: beginDate,
+    end_date: endDate,
+    leader_order: leaderOrder,
+    goods_order: goodsOrder,
+    supplier_stat_limit: '30',
+    gh_id: ghId,
+  });
+
+  try {
+    const resp = await fetch(apiUrl('/api/analytics/dashboard?' + qs.toString()));
+    const data = await resp.json();
+    if (!data.ok) {
+      document.getElementById('errMsg').textContent = data.msg || '查询失败';
+      document.getElementById('errBox').classList.add('error');
+      return;
+    }
+    lastDashboard = data;
+    renderDashboard(data);
+  } catch (e) {
+    document.getElementById('errMsg').textContent = '请求异常：' + e.message;
+    document.getElementById('errBox').classList.add('error');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '立即实时查询';
+  }
+}
+
+function renderDashboard(data) {
+  document.getElementById('updatedAt').textContent = `阶段：${data.stage_label} · 更新于 ${data.generated_at}`;
+
+  const ov = data.overview || {};
+  const tr = ov.trade || {};
+  const dr = ov.daily_realtime || {};
+  const dm = ov.downstream_macro || {};
+
+  document.getElementById('kSales').textContent = fmtMoney(tr.sales_yuan);
+  document.getElementById('kReal').textContent = '实付: ' + fmtMoney(tr.real_yuan);
+  document.getElementById('kIncome').textContent = fmtMoney(tr.income_yuan);
+  document.getElementById('kComm').textContent = `佣金收 ${fmtMoney(tr.commission_in_yuan)} / 支 ${fmtMoney(tr.commission_out_yuan)}`;
+  document.getElementById('kOrders').textContent = tr.order_num ?? 0;
+  const refCnt = tr.refund_order_num ?? 0;
+  const ordCnt = tr.order_num ?? 0;
+  const refRate = ordCnt > 0 ? ((refCnt / ordCnt) * 100).toFixed(1) : '0.0';
+  document.getElementById('kRefund').textContent = `退款 ${refCnt} 单 (${fmtMoney(tr.refund_yuan)} · ${refRate}%)`;
+
+  const asObj = data.after_sales || {};
+  const asSum = asObj.summary || {};
+  const overdueCnt = asSum.overdue_5h_count ?? 0;
+  const activeCnt = asSum.active_count ?? 0;
+  const pendingCnt = asSum.pending_count ?? 0;
+  document.getElementById('kAsActive').textContent = `${activeCnt} 单`;
+  document.getElementById('kAsSub').textContent = overdueCnt > 0
+    ? `⚠️ 超5小时 ${overdueCnt} 单 | 待处理 ${pendingCnt} 单 | 退 ${fmtMoney(asSum.total_refund_yuan)}`
+    : `待处理 ${pendingCnt} 单 | 退款额 ${fmtMoney(asSum.total_refund_yuan)}`;
+  const cardAs = document.getElementById('cardAs');
+  const warnBox = document.getElementById('asWarnBox');
+  const badgeAs = document.getElementById('badgeAsOverdue');
+  if (overdueCnt > 0) {
+    cardAs.classList.add('danger-card');
+    warnBox.classList.add('error');
+    document.getElementById('asWarnMsg').textContent =
+      `⚠️ 待我处理售后时效预警：当前有 ${overdueCnt} 笔待我处理售后超过 5 小时（共 ${pendingCnt} 笔待我处理），请及时处理！`;
+    badgeAs.style.display = 'inline-block';
+    badgeAs.textContent = `超5h: ${overdueCnt}`;
+  } else {
+    cardAs.classList.remove('danger-card');
+    warnBox.classList.remove('error');
+    badgeAs.style.display = 'none';
+  }
+  document.getElementById('kConv').textContent = (tr.conversion_rate ?? 0) + '%';
+  document.getElementById('kUv').textContent = '访客UV: ' + (tr.visit_user_num ?? 0);
+  document.getElementById('kCustomPrice').textContent = fmtMoney(tr.custom_price_yuan);
+  document.getElementById('kBuyers').textContent = `买家 ${tr.buyer_num ?? 0} (新客 ${tr.new_buyer_num ?? 0})`;
+  document.getElementById('kDailyIncome').textContent = fmtMoney(dr.daily_income_yuan);
+  document.getElementById('kDailyOrders').textContent = `今日实时单量: ${dr.daily_order_count ?? 0}`;
+
+  document.getElementById('mTotal').textContent = dm.total_sub_gh ?? 0;
+  document.getElementById('mOpen').textContent = dm.open_act_sub_gh ?? 0;
+  document.getElementById('mNoOpen').textContent = dm.no_open_act_sub_gh ?? 0;
+  document.getElementById('mHasOrder').textContent = dm.has_order_sub_gh ?? 0;
+  document.getElementById('mOpenRate').textContent = (dm.sub_open_rate ?? 0) + '%';
+  document.getElementById('mOrderRate').textContent = (dm.sub_order_rate ?? 0) + '%';
+  document.getElementById('mNew').textContent = dm.new_sub_gh ?? 0;
+
+  const tc = (data.leaders || {}).tier_counts || {};
+  document.getElementById('tierSummary').textContent =
+    `S级核心: ${tc.S || 0} | A级骨干: ${tc.A || 0} | B级潜力: ${tc.B || 0} | C级预警: ${tc.C || 0}`;
+
+  const advUl = document.getElementById('macroAdviceList');
+  const advs = data.macro_advices || [];
+  advUl.innerHTML = advs.length
+    ? advs.map(a => `<li>${esc(a)}</li>`).join('')
+    : '<li style="color:var(--dim)">暂无异常或特殊建议</li>';
+
+  renderLeaders();
+  renderSuppliers();
+  renderGoods();
+  renderAfterSales();
+}
+
+function renderLeaders() {
+  const list = ((lastDashboard || {}).leaders || {}).leaders || [];
+  const kw = document.getElementById('searchLeader').value.trim().toLowerCase();
+  const tier = document.getElementById('filterTier').value;
+  const filtered = list.filter(x => {
+    if (kw && !(x.name || '').toLowerCase().includes(kw)) return false;
+    if (tier && x.tier !== tier) return false;
+    return true;
+  });
+  document.getElementById('cntLeaders').textContent = list.length;
+
+  const tb = document.getElementById('tbodyLeaders');
+  if (!filtered.length) {
+    tb.innerHTML = '<tr><td colspan="11" style="text-align:center;color:var(--dim);padding:20px;">暂无匹配的团长数据</td></tr>';
+    return;
+  }
+  tb.innerHTML = filtered.map(x => `
+    <tr>
+      <td>${x.rank}</td>
+      <td>
+        <div class="entity-cell">
+          ${x.logo ? `<img class="avatar" src="${esc(x.logo)}" alt="">` : '<div class="avatar"></div>'}
+          <span>${esc(x.name)}</span>
+        </div>
+      </td>
+      <td class="num"><b>${x.orderNum}</b></td>
+      <td class="num">${fmtMoney(x.gmvYuan)}</td>
+      <td class="num">${fmtMoney(x.helpGmvYuan)}</td>
+      <td class="num">${fmtMoney(x.commissionYuan)}</td>
+      <td class="num">${x.actNum}</td>
+      <td class="num">${fmtMoney(x.gmvPerActYuan)}</td>
+      <td>${x.activeToday ? '<span class="badge badge-ok">今日有单</span>' : '<span class="badge badge-warn">暂无</span>'}</td>
+      <td>
+        <div class="score-bar">
+          <div class="score-track"><div class="score-fill" style="width:${x.activityScore}%"></div></div>
+          <b>${x.activityScore}</b>
+          <span class="badge badge-${x.tier}">${x.tier}</span>
+        </div>
+      </td>
+      <td class="advice-cell">${esc(x.advice)}</td>
+    </tr>
+  `).join('');
+}
+
+function renderSuppliers() {
+  const supObj = (lastDashboard || {}).suppliers || {};
+  const list = supObj.suppliers || [];
+  const kw = document.getElementById('searchSupplier').value.trim().toLowerCase();
+  const filtered = list.filter(x => !kw || (x.ghName || '').toLowerCase().includes(kw));
+  document.getElementById('cntSuppliers').textContent = list.length;
+  document.getElementById('supplierSummaryText').textContent =
+    `共 ${supObj.total_suppliers || 0} 家供应商 · 累计 ${supObj.total_orders || 0} 单 · 前30家采购总额 ${fmtMoney(supObj.total_purchase_yuan)}`;
+
+  const tb = document.getElementById('tbodySuppliers');
+  if (!filtered.length) {
+    tb.innerHTML = '<tr><td colspan="14" style="text-align:center;color:var(--dim);padding:20px;">暂无匹配的供应商数据</td></tr>';
+    return;
+  }
+  tb.innerHTML = filtered.map((s, i) => {
+    const st = s.stat;
+    const cancelText = st ? `${st.cancelCount ?? 0}` + ((st.waitRefundCount || st.applyCancelCount) ? ` (退${(st.waitRefundCount || 0) + (st.applyCancelCount || 0)})` : '') : '-';
+    const asBadge = s.asOverdue5hCount > 0
+      ? `${s.asCount} <span class="badge badge-err">超5h:${s.asOverdue5hCount}</span>`
+      : `${s.asCount || 0}`;
+    const purText = s.purchaseYuan != null
+      ? (s.purchaseEstimated ? '~' : '') + fmtMoney(s.purchaseYuan)
+      : '-';
+    const ordRefText = s.orderRefundYuan != null
+      ? (s.orderRefundYuan > 0 ? `<span style="color:var(--red)">${fmtMoney(s.orderRefundYuan)}</span>` : '¥0.00')
+      : '-';
+    return `
+      <tr>
+        <td>${i + 1}</td>
+        <td><b>${esc(s.ghName)}</b></td>
+        <td class="num"><b>${s.orderCount}</b></td>
+        <td class="num"><b>${purText}</b></td>
+        <td class="num">${ordRefText}</td>
+        <td>${s.activate ? '<span class="badge badge-ok">正常</span>' : '<span class="badge badge-warn">未激活</span>'}</td>
+        <td class="num">${st ? st.unSentCount : '-'}</td>
+        <td class="num">${st ? st.sentCount : '-'}</td>
+        <td class="num">${st ? (st.abnormalLogisticsCount > 0 ? `<span class="badge badge-err">${st.abnormalLogisticsCount}</span>` : 0) : '-'}</td>
+        <td class="num">${st ? `${st.timedOutCount} / ${st.aboutToTimeOutCount}` : '-'}</td>
+        <td class="num">${cancelText}</td>
+        <td class="num">${asBadge}</td>
+        <td class="num">${s.asRefundYuan ? fmtMoney(s.asRefundYuan) : '¥0.00'}</td>
+        <td><button class="sm secondary" onclick="openSupplierDetail('${esc(s.ghId)}', '${esc(s.ghName)}')">履约明细</button></td>
+      </tr>
+    `;
+  }).join('');
+}
+
+function renderGoods() {
+  const list = ((lastDashboard || {}).goods || {}).goods || [];
+  const kw = document.getElementById('searchGoods').value.trim().toLowerCase();
+  const filtered = list.filter(x => !kw || (x.goodsName || '').toLowerCase().includes(kw));
+  document.getElementById('cntGoods').textContent = list.length;
+
+  const tb = document.getElementById('tbodyGoods');
+  if (!filtered.length) {
+    tb.innerHTML = '<tr><td colspan="8" style="text-align:center;color:var(--dim);padding:20px;">暂无匹配的产品排行数据</td></tr>';
+    return;
+  }
+  tb.innerHTML = filtered.map(g => `
+    <tr>
+      <td>${g.rank}</td>
+      <td>
+        <div class="entity-cell">
+          ${g.picture ? `<img class="avatar" src="${esc(g.picture)}" alt="">` : '<div class="avatar"></div>'}
+          <span>${esc(g.goodsName)}</span>
+        </div>
+      </td>
+      <td class="num"><b>${g.buyQuantity}</b></td>
+      <td class="num">${fmtMoney(g.gmvYuan)}</td>
+      <td class="num">${g.uv}</td>
+      <td class="num">${g.turnRate}%</td>
+      <td class="num">${g.againNumber}</td>
+      <td style="font-size:12px;color:var(--dim)">${esc((g.latestStatisticTime || '').slice(0, 19).replace('T', ' '))}</td>
+    </tr>
+  `).join('');
+}
+
+function renderAfterSales() {
+  const asObj = (lastDashboard || {}).after_sales || {};
+  const list = asObj.items || [];
+  const sum = asObj.summary || {};
+  const excObj = (lastDashboard || {}).order_exceptions || {};
+  const excCounts = excObj.counts || {};
+  const excList = excObj.items || [];
+
+  document.getElementById('cntAfterSales').textContent = list.length;
+  document.getElementById('asSummaryText').textContent =
+    `售后 ${sum.active_count || 0} 单(超5h:${sum.overdue_5h_count || 0}) · 超时:${excCounts.timedOut || 0} · 即将超时:${excCounts.aboutToTimeOut || 0} · 未揽收:${excCounts.longUncollected || 0} · 物流异常:${excCounts.abnormalLogistics || 0}`;
+
+  const kw = document.getElementById('searchAs').value.trim().toLowerCase();
+  const flt = document.getElementById('filterAs').value;
+  const tb = document.getElementById('tbodyAfterSales');
+
+  if (flt.startsWith('exc:')) {
+    const tag = flt.slice(4);
+    const tagLabel = {
+      timedOut: '超时订单',
+      aboutToTimeOut: '即将超时',
+      longUncollected: '长时间未揽收',
+      abnormalLogistics: '物流异常',
+    };
+    const filteredExc = excList.filter(x => {
+      if (!(x.tags || []).includes(tag)) return false;
+      if (kw) {
+        const hay = [x.goodsSummary, x.supplierName, x.leaderName, x.orderNo, x.buyerName, x.exceptionReason]
+          .join(' ').toLowerCase();
+        if (!hay.includes(kw)) return false;
+      }
+      return true;
+    });
+    if (!filteredExc.length) {
+      tb.innerHTML = '<tr><td colspan="9" style="text-align:center;color:var(--dim);padding:20px;">暂无匹配的异常订单（已扫描最近600单）</td></tr>';
+      return;
+    }
+    tb.innerHTML = filteredExc.map(x => {
+      const badges = (x.tags || []).map(t => {
+        const cls = (t === 'timedOut' || t === 'abnormalLogistics') ? 'badge-err' : 'badge-warn';
+        return `<span class="badge ${cls}" style="margin-right:3px;">${tagLabel[t] || t}</span>`;
+      }).join('');
+      return `
+        <tr class="${(x.tags || []).includes('timedOut') || (x.tags || []).includes('abnormalLogistics') ? 'row-overdue' : ''}">
+          <td>${badges}<div style="font-size:11.5px;color:var(--dim);margin-top:2px;">已等 ${x.ageHours}h</div></td>
+          <td><span class="badge badge-warn">履约异常</span><div style="font-size:11.5px;color:var(--dim);margin-top:2px;">截止:${esc(x.deadlineStr || '-')}</div></td>
+          <td style="font-size:12px;white-space:nowrap;">${esc(x.takePartTime)}</td>
+          <td style="max-width:220px;font-size:12.5px;">${esc(x.goodsSummary)}</td>
+          <td class="num"><b>${fmtMoney(x.payYuan)}</b>${x.refundYuan > 0 ? `<div style="font-size:11px;color:var(--red)">退 ${fmtMoney(x.refundYuan)}</div>` : ''}</td>
+          <td style="font-size:12.5px;">${esc(x.supplierName || '-')}</td>
+          <td style="font-size:12.5px;">${esc(x.leaderName || '-')}</td>
+          <td style="max-width:200px;font-size:12px;"><div><b>${esc(x.buyerName)}</b></div><div style="color:var(--red)">${esc(x.exceptionReason || '-')}</div></td>
+          <td style="font-family:monospace;font-size:11.5px;">订单:${esc(x.orderNo)}</td>
+        </tr>
+      `;
+    }).join('');
+    return;
+  }
+
+  const filtered = list.filter(x => {
+    if (flt === 'overdue5h' && !x.overdue5h) return false;
+    if (flt === 'pending' && x.asStatus !== 10) return false;
+    if ((flt === '1' || flt === '2') && String(x.asType) !== flt) return false;
+    if (kw) {
+      const hay = [x.goodsSummary, x.supplierName, x.leaderName, x.orderNo, x.asOrderNo, x.buyerName, x.reason]
+        .join(' ').toLowerCase();
+      if (!hay.includes(kw)) return false;
+    }
+    return true;
+  });
+
+  if (!filtered.length) {
+    tb.innerHTML = '<tr><td colspan="9" style="text-align:center;color:var(--dim);padding:20px;">暂无匹配的售后记录</td></tr>';
+    return;
+  }
+  tb.innerHTML = filtered.map(x => `
+    <tr class="${x.overdue5h ? 'row-overdue' : ''}">
+      <td>
+        ${x.asStatus === 10
+          ? (x.overdue5h
+              ? `<span class="badge badge-err">⚠️ 超5h (${x.elapsedHours}h)</span>`
+              : `<span class="badge badge-ok">${x.elapsedHours}h</span>`)
+          : '<span style="color:var(--dim);font-size:12px;">非待我处理</span>'}
+      </td>
+      <td>
+        <div><span class="badge ${x.asStatus === 10 ? 'badge-warn' : 'badge-B'}">${esc(x.asStatusText)}</span></div>
+        <div style="font-size:11.5px;color:var(--dim);margin-top:2px;">${esc(x.asTypeText)}</div>
+      </td>
+      <td style="font-size:12px;white-space:nowrap;">${esc(x.asCreateTime)}</td>
+      <td style="max-width:220px;font-size:12.5px;">${esc(x.goodsSummary)}</td>
+      <td class="num">
+        <b style="color:var(--red)">${fmtMoney(x.refundYuan)}</b>
+        <div style="font-size:11px;color:var(--dim)">订单 ${fmtMoney(x.orderYuan)}</div>
+      </td>
+      <td style="font-size:12.5px;">${esc(x.supplierName || '-')}</td>
+      <td style="font-size:12.5px;">${esc(x.leaderName || '-')}</td>
+      <td style="max-width:200px;font-size:12px;">
+        <div><b>${esc(x.buyerName)}</b></div>
+        <div style="color:var(--dim)">${esc(x.reason || '-')}</div>
+      </td>
+      <td style="font-family:monospace;font-size:11.5px;">
+        <div>售后:${esc(x.asOrderNo)}</div>
+        <div style="color:var(--dim)">订单:${esc(x.orderNo)}</div>
+      </td>
+    </tr>
+  `).join('');
+}
+
+function jumpToOverdueAs() {
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+  document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+  document.querySelector('.tab-btn[data-tab="aftersales"]').classList.add('active');
+  document.getElementById('tab-aftersales').classList.add('active');
+  document.getElementById('filterAs').value = 'overdue5h';
+  renderAfterSales();
+}
+
+async function openSupplierDetail(ghId, ghName) {
+  document.getElementById('supModalTitle').textContent = `供应商履约明细 · ${ghName}`;
+  document.getElementById('supModalBody').innerHTML = '正在实时拉取该供应商履约统计与最新订单…';
+  document.getElementById('supModal').classList.add('open');
+
+  const qs = new URLSearchParams({
+    superior_gh_id: ghId,
+    stage: currentStage,
+    begin_date: document.getElementById('beginDate').value,
+    end_date: document.getElementById('endDate').value,
+    page_size: '20',
+    gh_id: document.getElementById('accountSelect').value,
+  });
+  try {
+    const resp = await fetch(apiUrl('/api/analytics/supplier-detail?' + qs.toString()));
+    const d = await resp.json();
+    if (!d.ok) {
+      document.getElementById('supModalBody').innerHTML = `<span style="color:var(--red)">${esc(d.msg || '查询失败')}</span>`;
+      return;
+    }
+    const st = d.stat || {};
+    const orders = d.orders || [];
+    document.getElementById('supModalBody').innerHTML = `
+      <div class="macro-strip">
+        <div class="macro-item">待发货<b>${st.unSentCount ?? 0}</b></div>
+        <div class="macro-item">已发货<b>${st.sentCount ?? 0}</b></div>
+        <div class="macro-item">部分发货<b>${st.partSentCount ?? 0}</b></div>
+        <div class="macro-item">异常物流<b>${st.abnormalLogisticsCount ?? 0}</b></div>
+        <div class="macro-item">已超时<b>${st.timedOutCount ?? 0}</b></div>
+        <div class="macro-item">即将超时<b>${st.aboutToTimeOutCount ?? 0}</b></div>
+        <div class="macro-item">已取消<b>${st.cancelCount ?? 0}</b></div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr><th>订单号</th><th>下单时间</th><th>买家昵称</th><th>收件人</th><th class="num">实付(元)</th></tr>
+          </thead>
+          <tbody>
+            ${orders.length ? orders.map(o => `
+              <tr>
+                <td style="font-family:monospace;font-size:12px">${esc(o.orderNo)}</td>
+                <td style="font-size:12px">${esc(o.takePartTime)}</td>
+                <td>${esc(o.nickName)}</td>
+                <td>${esc(o.linkName)}</td>
+                <td class="num">${fmtMoney(o.realPriceYuan)}</td>
+              </tr>
+            `).join('') : '<tr><td colspan="5" style="text-align:center;color:var(--dim)">该时间段暂无订单</td></tr>'}
+          </tbody>
+        </table>
+      </div>
+    `;
+  } catch (e) {
+    document.getElementById('supModalBody').innerHTML = `<span style="color:var(--red)">请求失败：${esc(e.message)}</span>`;
+  }
+}
+
+function closeModal() {
+  document.getElementById('supModal').classList.remove('open');
+}
+
+async function exportReport() {
+  const btn = document.getElementById('btnExport');
+  btn.disabled = true;
+  btn.textContent = '正在生成报表…';
+  try {
+    const resp = await fetch(apiUrl('/api/analytics/export'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        stage: currentStage,
+        begin_date: document.getElementById('beginDate').value,
+        end_date: document.getElementById('endDate').value,
+        leader_order: document.getElementById('leaderOrder').value,
+        goods_order: document.getElementById('goodsOrder').value,
+        gh_id: document.getElementById('accountSelect').value,
+        dashboard: lastDashboard,
+      }),
+    });
+    if (!resp.ok) {
+      const err = await resp.json().catch(() => ({}));
+      toast(err.detail || '导出失败');
+      return;
+    }
+    const blob = await resp.blob();
+    const cd = resp.headers.get('Content-Disposition') || '';
+    let fname = `群接龙经营报表_${currentStage}.xlsx`;
+    const m = cd.match(/filename\*=UTF-8''([^;]+)/i);
+    if (m) fname = decodeURIComponent(m[1]);
+
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fname;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    toast('Excel 报表已生成并下载');
+  } catch (e) {
+    toast('导出异常：' + e.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '生成并导出 Excel 报表';
+  }
+}
+
+// Event bindings
+document.querySelectorAll('#stagePills .pill').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('#stagePills .pill').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    currentStage = btn.dataset.stage;
+    document.getElementById('beginDate').value = '';
+    document.getElementById('endDate').value = '';
+    loadDashboard();
+  });
+});
+
+document.querySelectorAll('.tab-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+    btn.classList.add('active');
+    document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
+  });
+});
+
+document.getElementById('btnRefresh').addEventListener('click', loadDashboard);
+document.getElementById('btnApplyDate').addEventListener('click', loadDashboard);
+document.getElementById('btnExport').addEventListener('click', exportReport);
+document.getElementById('accountSelect').addEventListener('change', loadDashboard);
+document.getElementById('leaderOrder').addEventListener('change', loadDashboard);
+document.getElementById('goodsOrder').addEventListener('change', loadDashboard);
+document.getElementById('searchLeader').addEventListener('input', renderLeaders);
+document.getElementById('filterTier').addEventListener('change', renderLeaders);
+document.getElementById('searchSupplier').addEventListener('input', renderSuppliers);
+document.getElementById('searchGoods').addEventListener('input', renderGoods);
+document.getElementById('searchAs').addEventListener('input', renderAfterSales);
+document.getElementById('filterAs').addEventListener('change', renderAfterSales);
+document.getElementById('supModal').addEventListener('click', e => {
+  if (e.target.id === 'supModal') closeModal();
+});
+
+loadDashboard();
+</script>
+</body>
+</html>
