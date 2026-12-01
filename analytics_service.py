@@ -36,9 +36,9 @@ AS_ACTIVE_STATUSES = [10, 20, 50, 61, 63]
 STAGE_PRESETS = {
     "today": {"label": "今日实时", "date_tag": "today", "data_type": 10, "days": 1},
     "yesterday": {"label": "昨日", "date_tag": "yesterday", "data_type": 20, "days": 2},
-    "7d": {"label": "近7天", "date_tag": "last7Days", "data_type": 30, "days": 7},
-    "30d": {"label": "近30天", "date_tag": "last30Days", "data_type": 40, "days": 30},
-    "all": {"label": "累计/近90天", "date_tag": "last30Days", "data_type": 50, "days": 90},
+    "7d": {"label": "近7天", "date_tag": "last7", "data_type": 30, "days": 7},
+    "30d": {"label": "近30天", "date_tag": "last30", "data_type": 40, "days": 30},
+    "all": {"label": "累计/近90天", "date_tag": "last30", "data_type": 50, "days": 90},
 }
 
 
@@ -121,10 +121,34 @@ def _extract_ghdata_points(res: dict) -> dict[str, float]:
     return out
 
 
-def fetch_overview(session, headers, gh_id: str, stage: str = "today") -> dict:
+def _resolve_date_tag(stage: str = "today", begin_date: str = "", end_date: str = "") -> str:
+    """将阶段或自定义日期区间映射为 ghData/query 支持的 DateTagEnum。"""
+    if begin_date and end_date:
+        try:
+            now_cn = datetime.now(TZ_CN).date()
+            b_d = datetime.strptime(begin_date, "%Y-%m-%d").date()
+            e_d = datetime.strptime(end_date, "%Y-%m-%d").date()
+            if b_d == e_d == now_cn:
+                return "today"
+            if b_d == e_d == (now_cn - timedelta(days=1)):
+                return "yesterday"
+            span = (e_d - b_d).days + 1
+            return "last7" if span <= 7 else "last30"
+        except ValueError:
+            pass
+    return STAGE_PRESETS.get(stage, STAGE_PRESETS["today"])["date_tag"]
+
+
+def fetch_overview(
+    session,
+    headers,
+    gh_id: str,
+    stage: str = "today",
+    begin_date: str = "",
+    end_date: str = "",
+) -> dict:
     """查询经营大盘指标与下游团长整体活跃度指标。"""
-    preset = STAGE_PRESETS.get(stage, STAGE_PRESETS["today"])
-    date_tag = preset["date_tag"]
+    date_tag = _resolve_date_tag(stage, begin_date, end_date)
 
     trade_payload = {
         "module": "trade",
@@ -249,6 +273,7 @@ def fetch_suppliers(
             "stat": None,
         }
         for item in raw_list
+        if (item.get("ghName") or "").strip() != "自有商品"
     ]
 
     # 整体订单履约统计
@@ -561,31 +586,53 @@ def fetch_goods_rank(
     gh_id: str,
     stage: str = "today",
     order_field: str = "buyQuantity",
-    page_size: int = 30,
+    page_size: int = 100,
+    gh_view_type: int = 10,
 ) -> dict:
-    """查询产品销量/GMV排行数据。"""
+    """查询产品销量/GMV排行数据（自动翻页拉取最多 page_size 条，支持全部/自营视角）。"""
     preset = STAGE_PRESETS.get(stage, STAGE_PRESETS["today"])
     data_type = preset["data_type"]
 
-    r = _post_json(
-        session,
-        headers,
-        "/ghdata-biz/api/ghData/queryPageGhGoodsRank",
-        {
-            "dataType": data_type,
-            "pageSize": page_size,
-            "ghViewType": 10,
-            "page": 1,
-            "ghId": gh_id,
-            "orderField": order_field,
-        },
-    )
-    if r.get("code") != 200:
-        return {"ok": False, "code": r.get("code"), "msg": r.get("msg") or "查询产品排行失败"}
+    api_order_field = "realPrice" if order_field == "gmv" else order_field
 
-    raw_list = (r.get("data") or {}).get("entityList") or []
+    raw_list: list[dict] = []
+    seen_ids: set[Any] = set()
+    per_page = 30
+    max_pages = max(1, (page_size + per_page - 1) // per_page)
+    for pg in range(1, max_pages + 1):
+        r = _post_json(
+            session,
+            headers,
+            "/ghdata-biz/api/ghData/queryPageGhGoodsRank",
+            {
+                "dataType": data_type,
+                "pageSize": per_page,
+                "ghViewType": gh_view_type,
+                "page": pg,
+                "ghId": gh_id,
+                "orderField": api_order_field,
+            },
+        )
+        if r.get("code") != 200:
+            if pg == 1:
+                return {"ok": False, "code": r.get("code"), "msg": r.get("msg") or "查询产品排行失败"}
+            break
+        batch = (r.get("data") or {}).get("entityList") or []
+        if not batch:
+            break
+        for g in batch:
+            gid = g.get("goodsId")
+            if gid in seen_ids:
+                continue
+            seen_ids.add(gid)
+            raw_list.append(g)
+            if len(raw_list) >= page_size:
+                break
+        if len(raw_list) >= page_size or len(batch) < per_page:
+            break
+
     goods = []
-    for idx, g in enumerate(raw_list, start=1):
+    for idx, g in enumerate(raw_list[:page_size], start=1):
         pic = (g.get("picture") or "").lstrip("/")
         if pic and not pic.startswith("http"):
             pic = f"https://img.qunjielong.com/{pic}"
@@ -606,6 +653,7 @@ def fetch_goods_rank(
     return {
         "ok": True,
         "data_type": data_type,
+        "gh_view_type": gh_view_type,
         "count": len(goods),
         "goods": goods,
     }
@@ -930,12 +978,13 @@ def fetch_dashboard(
     begin_utc, end_utc = _resolve_time_range(stage, begin_date, end_date)
 
     results: dict[str, dict] = {}
-    with ThreadPoolExecutor(max_workers=6) as pool:
+    with ThreadPoolExecutor(max_workers=7) as pool:
         futs = {
-            pool.submit(fetch_overview, session, headers, gh_id, stage): "overview",
+            pool.submit(fetch_overview, session, headers, gh_id, stage, begin_date, end_date): "overview",
             pool.submit(fetch_suppliers, session, headers, gh_id, begin_utc, end_utc, supplier_stat_limit): "suppliers",
             pool.submit(fetch_leaders, session, headers, gh_id, stage, leader_order, 100): "leaders",
-            pool.submit(fetch_goods_rank, session, headers, gh_id, stage, goods_order, 30): "goods",
+            pool.submit(fetch_goods_rank, session, headers, gh_id, stage, goods_order, 100, 10): "goods",
+            pool.submit(fetch_goods_rank, session, headers, gh_id, stage, goods_order, 100, 20): "self_goods",
             pool.submit(fetch_after_sales, session, headers, gh_id, 100): "after_sales",
             pool.submit(fetch_order_exceptions, session, headers, gh_id, begin_utc, end_utc, 3): "order_exceptions",
         }
@@ -984,10 +1033,122 @@ def fetch_dashboard(
         "suppliers": results.get("suppliers", {}),
         "leaders": results.get("leaders", {}),
         "goods": results.get("goods", {}),
+        "self_goods": results.get("self_goods", {}),
         "after_sales": results.get("after_sales", {}),
         "order_exceptions": results.get("order_exceptions", {}),
         "macro_advices": macro_advices,
     }
+
+
+def enrich_goods_wechat_links(cfg: dict, dashboard: dict, gh_id: str = "") -> None:
+    """为产品排行与自营商品排行补充群接龙微信内部短链（#小程序://群接龙/...）。"""
+    if not cfg.get("auth_token"):
+        return
+    target_gh = gh_id or cfg.get("gh_id") or ""
+    if not target_gh:
+        return
+
+    from pathlib import Path
+    import json
+
+    data_dir = Path(__file__).parent / "data"
+    short_cache_file = data_dir / "short_link_cache.json"
+    goods_act_file = data_dir / "goods_act_cache.json"
+
+    try:
+        short_cache = json.loads(short_cache_file.read_text(encoding="utf-8")) if short_cache_file.exists() else {}
+    except Exception:
+        short_cache = {}
+    try:
+        goods_act_cache = json.loads(goods_act_file.read_text(encoding="utf-8")) if goods_act_file.exists() else {}
+    except Exception:
+        goods_act_cache = {}
+
+    goods_items = ((dashboard.get("goods") or {}).get("goods") or [])
+    self_items = ((dashboard.get("self_goods") or {}).get("goods") or [])
+    all_pairs = [(g, 10) for g in goods_items] + [(g, 20) for g in self_items]
+    if not all_pairs:
+        return
+
+    session = core.make_session()
+    headers = core.make_headers(cfg)
+
+    def _resolve_one(pair: tuple[dict, int]):
+        g, vt = pair
+        gid = g.get("goodsId")
+        if not gid:
+            return
+        cache_key = f"{target_gh}:{vt}:{gid}"
+        aid = goods_act_cache.get(cache_key)
+        if not aid:
+            for try_vt in (vt, 10 if vt == 20 else 20):
+                try:
+                    r = _post_json(
+                        session,
+                        headers,
+                        "/activity-accessory/goods_activity/list_by_goods_id",
+                        {
+                            "goodsId": gid,
+                            "ghViewType": try_vt,
+                            "ghId": target_gh,
+                            "pageParam": {"page": 1, "pageSize": 5},
+                        },
+                        timeout=8,
+                    )
+                    lst = r.get("data") or []
+                    if lst and lst[0].get("actId"):
+                        aid = str(lst[0]["actId"])
+                        goods_act_cache[cache_key] = aid
+                        break
+                except Exception:
+                    pass
+        if not aid:
+            return
+
+        link = short_cache.get(str(aid))
+        if not link:
+            page_url = (
+                f"pro/pages/seq-detail/detail-group-buy/detail-group-buy"
+                f"?actId={aid}&fromShare=1&shareByLink=1"
+            )
+            try:
+                r_link = _post_json(
+                    session,
+                    headers,
+                    "/wxa-link/pc/gen_short_link",
+                    {
+                        "pageTitle": "",
+                        "pageUrl": page_url,
+                        "appId": "wx059cd327295ab444",
+                        "isPermanent": True,
+                    },
+                    timeout=10,
+                )
+                d_link = r_link.get("data") or {}
+                if d_link.get("link") and not d_link.get("errCode"):
+                    link = d_link["link"]
+                    short_cache[str(aid)] = link
+                else:
+                    link = page_url
+            except Exception:
+                link = page_url
+        g["actId"] = aid
+        g["wechatLink"] = link
+
+    todo = [p for p in all_pairs if not p[0].get("wechatLink")]
+    if todo:
+        with ThreadPoolExecutor(max_workers=10) as pool:
+            futs = [pool.submit(_resolve_one, p) for p in todo]
+            for fut in as_completed(futs):
+                try:
+                    fut.result()
+                except Exception:
+                    pass
+        try:
+            short_cache_file.write_text(json.dumps(short_cache, ensure_ascii=False, indent=2), encoding="utf-8")
+            goods_act_file.write_text(json.dumps(goods_act_cache, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception:
+            pass
 
 
 def build_excel_report(dashboard: dict) -> bytes:
@@ -1120,8 +1281,8 @@ def build_excel_report(dashboard: dict) -> bytes:
 
     # ── Sheet 4: 产品排行数据 ──
     ws4 = wb.create_sheet("产品排行数据")
-    ws4.append(["排名", "商品ID", "商品名称", "销量", "GMV(元)", "访客UV", "转化率(%)", "复购人数", "最新统计时间"])
-    _style_header(ws4, 1, 9)
+    ws4.append(["排名", "商品ID", "商品名称", "销量", "GMV(元)", "访客UV", "转化率(%)", "复购人数", "最新统计时间", "群接龙微信内部链接"])
+    _style_header(ws4, 1, 10)
     for g in ((dashboard.get("goods") or {}).get("goods") or []):
         ws4.append([
             g.get("rank"),
@@ -1133,8 +1294,28 @@ def build_excel_report(dashboard: dict) -> bytes:
             g.get("turnRate"),
             g.get("againNumber"),
             g.get("latestStatisticTime"),
+            g.get("wechatLink") or "",
         ])
     _auto_width(ws4)
+
+    # ── Sheet 4b: 自营商品排行 ──
+    ws4b = wb.create_sheet("自营商品排行")
+    ws4b.append(["排名", "商品ID", "商品名称", "销量", "GMV(元)", "访客UV", "转化率(%)", "复购人数", "最新统计时间", "群接龙微信内部链接"])
+    _style_header(ws4b, 1, 10)
+    for g in ((dashboard.get("self_goods") or {}).get("goods") or []):
+        ws4b.append([
+            g.get("rank"),
+            g.get("goodsId"),
+            g.get("goodsName"),
+            g.get("buyQuantity"),
+            g.get("gmvYuan"),
+            g.get("uv"),
+            g.get("turnRate"),
+            g.get("againNumber"),
+            g.get("latestStatisticTime"),
+            g.get("wechatLink") or "",
+        ])
+    _auto_width(ws4b)
 
     # ── Sheet 5: 售后与退款明细 ──
     ws5 = wb.create_sheet("售后与退款明细")

@@ -21,6 +21,7 @@ from pydantic import BaseModel
 
 import analytics_service
 import core
+import welcome_sender
 
 DATA_DIR = Path(__file__).parent / "data"
 # 已存在就别调 mkdir：某些沙箱/包装环境（如 WorkBuddy 的 sitecustomize shim）
@@ -1085,11 +1086,12 @@ class AnalyticsExportReq(BaseModel):
 
 @app.post("/api/analytics/export")
 async def api_analytics_export(req: AnalyticsExportReq = AnalyticsExportReq()):
+    cfg = load_config()
+    target_gh = req.gh_id.strip() or cfg.get("gh_id", "")
+    if req.gh_id.strip():
+        cfg = dict(cfg, gh_id=req.gh_id.strip())
     data = req.dashboard
     if not (isinstance(data, dict) and data.get("ok")):
-        cfg = load_config()
-        if req.gh_id.strip():
-            cfg = dict(cfg, gh_id=req.gh_id.strip())
         data = await asyncio.to_thread(
             analytics_service.fetch_dashboard,
             cfg,
@@ -1103,6 +1105,7 @@ async def api_analytics_export(req: AnalyticsExportReq = AnalyticsExportReq()):
         if not data.get("ok"):
             raise HTTPException(400, data.get("msg") or "拉取实时数据失败，无法生成报表")
 
+    await asyncio.to_thread(analytics_service.enrich_goods_wechat_links, cfg, data, target_gh)
     xlsx_bytes = await asyncio.to_thread(analytics_service.build_excel_report, data)
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     stage_lbl = data.get("stage_label") or req.stage
@@ -1119,6 +1122,55 @@ async def api_analytics_export(req: AnalyticsExportReq = AnalyticsExportReq()):
     )
 
 
+@app.get("/welcome", response_class=HTMLResponse)
+async def welcome_page():
+    p = Path(__file__).parent / "welcome.html"
+    if not p.exists():
+        raise HTTPException(404, "welcome.html not found")
+    return HTMLResponse(p.read_text(encoding="utf-8"))
+
+
+@app.get("/api/welcome/preview")
+async def api_welcome_preview(days: int = 3, only_helped: bool = True):
+    cfg = load_config()
+    return await asyncio.to_thread(welcome_sender.preview_targets, cfg, days, only_helped)
+
+
+class WelcomeSendReq(BaseModel):
+    days: int = 3
+    only_helped: bool = True
+    template: str = ""
+    dry_run: bool = False
+    targets: Optional[list[dict]] = None
+
+
+@app.post("/api/welcome/send")
+async def api_welcome_send(req: WelcomeSendReq = WelcomeSendReq()):
+    cfg = load_config()
+    return await asyncio.to_thread(
+        welcome_sender.run_welcome_batch,
+        cfg,
+        req.targets,
+        req.days,
+        req.only_helped,
+        req.template,
+        req.dry_run,
+    )
+
+
+class WelcomeToggleReq(BaseModel):
+    auto_enabled: bool = False
+    days: int = 3
+    only_helped: bool = True
+    template: str = ""
+
+
+@app.post("/api/welcome/toggle")
+async def api_welcome_toggle(req: WelcomeToggleReq):
+    st = welcome_sender.update_state(req.model_dump())
+    return {"ok": True, "state": st}
+
+
 @app.on_event("startup")
 async def _start_auto_runner():
     """服务一启动就把调度线程挂上（默认关着，页面上点「启动」才真开）。"""
@@ -1126,6 +1178,7 @@ async def _start_auto_runner():
     import collection_runner
     auto_runner.ensure_thread()
     collection_runner.ensure_thread()
+    welcome_sender.start_background_loop(load_config)
 
 
 # ── CORS ────────────────────────────────────────────────────────────────

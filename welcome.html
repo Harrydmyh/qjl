@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>新团长触达 · 发送当期最新合集</title>
+<style>
+  :root {
+    --bg: #f6f8f7; --card: #ffffff; --line: #e2e8e4; --ink: #192620; --dim: #64746b;
+    --green: #1f6f4a; --green-light: #e8f5ee; --green-border: #9dd8bb;
+    --red: #c0392b; --red-light: #fbeeed;
+    --amber: #b7791f; --amber-light: #fef5e7;
+    --blue: #2b6cb0; --blue-light: #edf4fc;
+    --radius: 10px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 13.5px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  .wrap { max-width: 1150px; margin: 0 auto; padding: 14px 16px 48px; }
+  a { color: var(--green); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+
+  .top-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
+  .top-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  h1 { font-size: 18px; font-weight: 700; margin: 0; }
+  .actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .btn-link { font-size: 12.5px; color: var(--dim); padding: 5px 8px; }
+  .btn-link:hover { color: var(--ink); }
+
+  button {
+    font-family: inherit; font-size: 13px; font-weight: 500;
+    padding: 6px 14px; border-radius: 7px; border: 1px solid var(--line);
+    background: #fff; color: var(--ink); cursor: pointer; transition: all .15s;
+  }
+  button:hover { border-color: #bdc8c1; background: #fafbfc; }
+  button.primary { background: var(--green); border-color: var(--green); color: #fff; }
+  button.primary:hover { background: #185a3c; }
+  button.secondary { background: #f0f5f2; border-color: var(--green-border); color: var(--green); }
+  button.secondary:hover { background: var(--green-light); }
+  button.danger { background: #fff; border-color: #f1c5c0; color: var(--red); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+
+  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 12px; margin-bottom: 12px; }
+  .card {
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 14px 16px; margin-bottom: 12px;
+  }
+  .card-title { font-size: 15px; font-weight: 700; margin-bottom: 6px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .card-sub { font-size: 12px; color: var(--dim); }
+
+  .coll-box {
+    background: #f9fbfa; border: 1px solid var(--line); border-radius: 8px;
+    padding: 10px 12px; margin-top: 8px; font-size: 12.5px;
+  }
+  .coll-link { font-family: ui-monospace, Menlo, monospace; font-size: 12px; color: var(--green); word-break: break-all; margin-top: 4px; }
+
+  .toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-bottom: 10px; }
+  .toolbar-left, .toolbar-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  select, textarea, input[type="text"] {
+    font-family: inherit; font-size: 13px; padding: 6px 10px;
+    border: 1px solid var(--line); border-radius: 7px; background: #fff; color: var(--ink);
+  }
+  textarea { width: 100%; min-height: 110px; resize: vertical; line-height: 1.5; }
+
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: middle; }
+  th { background: #f8faf9; color: var(--dim); font-weight: 600; font-size: 12px; white-space: nowrap; }
+
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 12px; font-size: 11.5px; font-weight: 600; }
+  .badge-ok { background: var(--green-light); color: var(--green); }
+  .badge-warn { background: var(--amber-light); color: var(--amber); }
+  .badge-blue { background: var(--blue-light); color: var(--blue); }
+
+  #toast {
+    position: fixed; bottom: 20px; right: 20px; background: #192620; color: #fff;
+    padding: 9px 14px; border-radius: 8px; font-size: 13px; display: none; z-index: 1000;
+  }
+</style>
+</head>
+<body>
+<div id="toast"></div>
+<div class="wrap">
+  <div class="top-bar">
+    <div class="top-left">
+      <h1>新团长触达 · 发送当期最新合集</h1>
+      <span class="card-sub" id="slotBadge">当前时段：加载中…</span>
+    </div>
+    <div class="actions">
+      <a href="/" class="btn-link">← 主开团页</a>
+      <a href="/auto" class="btn-link">自动开团</a>
+      <a href="/analytics" class="btn-link">经营看板</a>
+      <button id="btnRefresh">刷新名单</button>
+      <button class="secondary" id="btnAutoToggle">自动巡检：关闭</button>
+    </div>
+  </div>
+
+  <!-- 两个账号当前合集 -->
+  <div class="grid-2" id="accountsGrid"></div>
+
+  <!-- 筛选与话术配置 -->
+  <div class="card">
+    <div class="card-title">
+      <span>发送配置与话术模板</span>
+      <span class="card-sub">可用变量：{account_name}、{collection_title}、{collection_link}、{leader_name}</span>
+    </div>
+    <div class="toolbar">
+      <div class="toolbar-left">
+        <label>新团长范围：
+          <select id="daysSelect">
+            <option value="1">今天新增 (1天)</option>
+            <option value="3" selected>近3天新增</option>
+            <option value="7">近7天新增</option>
+            <option value="14">近14天新增</option>
+          </select>
+        </label>
+        <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+          <input type="checkbox" id="onlyHelpedCheck" checked>
+          仅限已有首次帮卖动作的新团长
+        </label>
+      </div>
+      <div class="toolbar-right">
+        <button id="btnDryRun">试运行预览 (Dry-Run)</button>
+        <button class="primary" id="btnSendSelected">发送给已勾选团长</button>
+      </div>
+    </div>
+    <textarea id="tplBox"></textarea>
+    <div id="sendResultBox" style="margin-top:8px;font-size:12.5px;color:var(--dim);"></div>
+  </div>
+
+  <!-- 待触达新团长列表 -->
+  <div class="card">
+    <div class="card-title">
+      <span>新团长列表（<span id="cntLeaders">0</span>）</span>
+      <label style="font-size:12.5px;font-weight:400;cursor:pointer;">
+        <input type="checkbox" id="checkAll" checked> 全选待发送
+      </label>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>选</th>
+            <th>所属账号</th>
+            <th>团长名称</th>
+            <th>建联时间</th>
+            <th>首次/最近帮卖</th>
+            <th>近期动态</th>
+            <th>状态</th>
+          </tr>
+        </thead>
+        <tbody id="tbodyLeaders"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- 已发送历史 -->
+  <div class="card">
+    <div class="card-title"><span>最近发送记录（去重留底，不重复打扰）</span></div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>发送时间</th>
+            <th>账号</th>
+            <th>团长名称</th>
+            <th>发送合集</th>
+            <th>合集短链</th>
+          </tr>
+        </thead>
+        <tbody id="tbodyHistory"></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<script>
+const ACCESS_KEY = new URLSearchParams(location.search).get('k') || '';
+let lastData = null;
+
+function apiUrl(path) {
+  if (!ACCESS_KEY) return path;
+  return path + (path.includes('?') ? '&' : '?') + 'k=' + encodeURIComponent(ACCESS_KEY);
+}
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg; el.style.display = 'block';
+  clearTimeout(window._tt); window._tt = setTimeout(() => { el.style.display = 'none'; }, 2800);
+}
+
+async function loadPreview() {
+  const btn = document.getElementById('btnRefresh');
+  btn.disabled = true; btn.textContent = '加载中…';
+  const days = document.getElementById('daysSelect').value;
+  const onlyHelped = document.getElementById('onlyHelpedCheck').checked;
+  try {
+    const resp = await fetch(apiUrl(`/api/welcome/preview?days=${days}&only_helped=${onlyHelped}`));
+    const d = await resp.json();
+    if (!d.ok) { toast(d.msg || '加载失败'); return; }
+    lastData = d;
+    renderAll(d);
+  } catch (e) {
+    toast('加载异常: ' + e.message);
+  } finally {
+    btn.disabled = false; btn.textContent = '刷新名单';
+  }
+}
+
+function renderAll(d) {
+  document.getElementById('slotBadge').textContent = `当前时段：${(d.slot || {}).label || ''}`;
+  const st = d.state || {};
+  const autoOn = !!st.auto_enabled;
+  const btnAuto = document.getElementById('btnAutoToggle');
+  btnAuto.textContent = autoOn ? '自动巡检：已开启（每10分钟）' : '自动巡检：关闭';
+  btnAuto.className = autoOn ? 'primary' : 'secondary';
+
+  if (!document.getElementById('tplBox').value.trim()) {
+    document.getElementById('tplBox').value = st.template || '';
+  }
+
+  // 账号合集卡片
+  const grid = document.getElementById('accountsGrid');
+  grid.innerHTML = (d.accounts || []).map(acc => {
+    const c = acc.collection;
+    return `
+      <div class="card" style="margin-bottom:0;">
+        <div class="card-title">
+          <span>${esc(acc.name)} <span class="card-sub">(${esc(acc.gh_id)})</span></span>
+          <span class="badge ${acc.pending_count > 0 ? 'badge-warn' : 'badge-ok'}">待发 ${acc.pending_count} / 共 ${acc.total_count}</span>
+        </div>
+        ${c ? `
+          <div class="coll-box">
+            <div><b>当期最新合集：</b>${esc(c.title)} ${c.isToday ? '<span class="badge badge-ok">今日</span>' : '<span class="badge badge-warn">非今日兜底</span>'}</div>
+            <div class="card-sub">合集ID: ${c.actCollectionId} · 商品数: ${c.actCount} · 创建于 ${esc(c.createTime)}</div>
+            <div class="coll-link">${esc(c.link)}</div>
+          </div>
+        ` : '<div class="coll-box" style="color:var(--red)">未查询到合集</div>'}
+      </div>
+    `;
+  }).join('');
+
+  // 新团长表格
+  const rows = [];
+  for (const acc of (d.accounts || [])) {
+    for (const l of (acc.leaders || [])) {
+      rows.push({ acc, l });
+    }
+  }
+  document.getElementById('cntLeaders').textContent = rows.length;
+  const tb = document.getElementById('tbodyLeaders');
+  if (!rows.length) {
+    tb.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--dim);padding:20px;">当前条件下暂无新团长</td></tr>';
+  } else {
+    tb.innerHTML = rows.map(({ acc, l }) => `
+      <tr>
+        <td>
+          ${l.alreadySent
+            ? '<input type="checkbox" disabled>'
+            : `<input type="checkbox" class="chk-leader" checked data-acc-gh="${esc(acc.gh_id)}" data-acc-name="${esc(acc.name)}" data-leader-gh="${esc(l.ghId)}" data-leader-name="${esc(l.ghName)}">`}
+        </td>
+        <td><span class="badge ${acc.key === 'tang' ? 'badge-ok' : 'badge-blue'}">${esc(acc.name)}</span></td>
+        <td><b>${esc(l.ghName)}</b></td>
+        <td style="font-size:12px;">${esc(l.createRelationTime)}</td>
+        <td style="font-size:12px;">${esc(l.latestHelpSaleTime || '-')}</td>
+        <td style="font-size:12px;color:var(--dim);max-width:260px;">${esc(l.lastEvent || '-')}</td>
+        <td>${l.alreadySent ? '<span class="badge badge-ok">已发送</span>' : '<span class="badge badge-warn">待发送</span>'}</td>
+      </tr>
+    `).join('');
+  }
+
+  // 历史记录
+  const hb = document.getElementById('tbodyHistory');
+  const hist = d.history || [];
+  hb.innerHTML = hist.length ? hist.map(h => `
+    <tr>
+      <td style="font-size:12px;">${esc(h.sentAt)}</td>
+      <td><span class="badge badge-ok">${esc(h.accountName)}</span></td>
+      <td>${esc(h.leaderName)}</td>
+      <td>${esc(h.collectionTitle)}</td>
+      <td style="font-family:monospace;font-size:12px;">${esc(h.collectionLink)}</td>
+    </tr>
+  `).join('') : '<tr><td colspan="5" style="text-align:center;color:var(--dim);padding:16px;">暂无发送记录</td></tr>';
+}
+
+function collectSelectedTargets() {
+  const out = [];
+  document.querySelectorAll('.chk-leader:checked').forEach(el => {
+    out.push({
+      account_gh_id: el.dataset.accGh,
+      account_name: el.dataset.accName,
+      leader_gh_id: el.dataset.leaderGh,
+      leader_name: el.dataset.leaderName,
+    });
+  });
+  return out;
+}
+
+async function doSend(dryRun) {
+  const targets = collectSelectedTargets();
+  if (!targets.length) { toast('请先勾选至少 1 位待发送的新团长'); return; }
+  if (!dryRun && !confirm(`确定向选中的 ${targets.length} 位新团长发送当期最新合集消息吗？`)) return;
+
+  const btn = document.getElementById(dryRun ? 'btnDryRun' : 'btnSendSelected');
+  btn.disabled = true;
+  try {
+    const resp = await fetch(apiUrl('/api/welcome/send'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        days: Number(document.getElementById('daysSelect').value),
+        only_helped: document.getElementById('onlyHelpedCheck').checked,
+        template: document.getElementById('tplBox').value,
+        dry_run: dryRun,
+        targets,
+      }),
+    });
+    const r = await resp.json();
+    if (!r.ok) { toast(r.msg || '操作失败'); return; }
+    const box = document.getElementById('sendResultBox');
+    if (dryRun) {
+      const sample = (r.results || [])[0];
+      box.innerHTML = sample
+        ? `<b>Dry-Run 预览（共 ${r.total} 人，示例发给【${esc(sample.leader)}】）：</b><pre style="white-space:pre-wrap;background:#f8faf9;padding:8px;border-radius:6px;border:1px solid var(--line);">${esc(sample.preview || '')}</pre>`
+        : '无待发送对象';
+    } else {
+      box.textContent = `发送完成：共 ${r.total} 人，成功 ${r.sent_ok} 人。`;
+      toast(`发送完成：成功 ${r.sent_ok} / ${r.total}`);
+      loadPreview();
+    }
+  } catch (e) {
+    toast('发送异常: ' + e.message);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+document.getElementById('btnRefresh').addEventListener('click', loadPreview);
+document.getElementById('daysSelect').addEventListener('change', loadPreview);
+document.getElementById('onlyHelpedCheck').addEventListener('change', loadPreview);
+document.getElementById('btnDryRun').addEventListener('click', () => doSend(true));
+document.getElementById('btnSendSelected').addEventListener('click', () => doSend(false));
+document.getElementById('checkAll').addEventListener('change', e => {
+  document.querySelectorAll('.chk-leader').forEach(c => { c.checked = e.target.checked; });
+});
+document.getElementById('btnAutoToggle').addEventListener('click', async () => {
+  const cur = !!(lastData && lastData.state && lastData.state.auto_enabled);
+  const resp = await fetch(apiUrl('/api/welcome/toggle'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      auto_enabled: !cur,
+      days: Number(document.getElementById('daysSelect').value),
+      only_helped: document.getElementById('onlyHelpedCheck').checked,
+      template: document.getElementById('tplBox').value,
+    }),
+  });
+  const d = await resp.json();
+  if (d.ok) {
+    toast(!cur ? '已开启自动巡检发送' : '已关闭自动巡检');
+    loadPreview();
+  }
+});
+
+loadPreview();
+</script>
+</body>
+</html>

@@ -196,6 +196,7 @@
       </select>
       <a href="/" class="btn-link">← 主开团页</a>
       <a href="/auto" class="btn-link">自动开团</a>
+      <a href="/welcome" class="btn-link">新团长触达</a>
       <button id="btnRefresh">立即实时查询</button>
       <button class="primary" id="btnExport">生成并导出 Excel 报表</button>
     </div>
@@ -351,6 +352,10 @@
     <div class="tab-panel" id="tab-goods">
       <div class="toolbar">
         <div class="toolbar-left">
+          <div class="stage-pills" id="goodsScopePills">
+            <button class="pill active" data-scope="all">全部商品 Top100 (<span id="cntGoodsAll">0</span>)</button>
+            <button class="pill" data-scope="self">自营商品 Top100 (<span id="cntGoodsSelf">0</span>)</button>
+          </div>
           <input type="text" id="searchGoods" placeholder="搜索商品名称…">
         </div>
         <div class="toolbar-right">
@@ -437,6 +442,7 @@
 <script>
 const ACCESS_KEY = new URLSearchParams(location.search).get('k') || '';
 let currentStage = 'today';
+let goodsScope = 'all';
 let lastDashboard = null;
 
 function apiUrl(path) {
@@ -670,10 +676,15 @@ function renderSuppliers() {
 }
 
 function renderGoods() {
-  const list = ((lastDashboard || {}).goods || {}).goods || [];
+  const allList = ((lastDashboard || {}).goods || {}).goods || [];
+  const selfList = ((lastDashboard || {}).self_goods || {}).goods || [];
+  document.getElementById('cntGoods').textContent = allList.length;
+  document.getElementById('cntGoodsAll').textContent = allList.length;
+  document.getElementById('cntGoodsSelf').textContent = selfList.length;
+
+  const list = goodsScope === 'self' ? selfList : allList;
   const kw = document.getElementById('searchGoods').value.trim().toLowerCase();
   const filtered = list.filter(x => !kw || (x.goodsName || '').toLowerCase().includes(kw));
-  document.getElementById('cntGoods').textContent = list.length;
 
   const tb = document.getElementById('tbodyGoods');
   if (!filtered.length) {
@@ -931,6 +942,15 @@ document.querySelectorAll('#stagePills .pill').forEach(btn => {
     document.getElementById('beginDate').value = '';
     document.getElementById('endDate').value = '';
     loadDashboard();
+  });
+});
+
+document.querySelectorAll('#goodsScopePills .pill').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('#goodsScopePills .pill').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    goodsScope = btn.dataset.scope;
+    renderGoods();
   });
 });
 
