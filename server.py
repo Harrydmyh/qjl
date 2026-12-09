@@ -21,6 +21,7 @@ from pydantic import BaseModel
 
 import analytics_service
 import core
+import open_profit
 import welcome_sender
 
 DATA_DIR = Path(__file__).parent / "data"
@@ -1113,6 +1114,99 @@ async def api_analytics_export(req: AnalyticsExportReq = AnalyticsExportReq()):
     encoded_name = quote(filename)
     headers = {
         "Content-Disposition": f"attachment; filename*=UTF-8''{encoded_name}",
+        "Access-Control-Expose-Headers": "Content-Disposition",
+    }
+    return StreamingResponse(
+        iter([xlsx_bytes]),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers=headers,
+    )
+
+
+class OpenProfitExportReq(BaseModel):
+    days: int = 7
+    filters: Optional[dict] = None
+
+
+def _op_filters(f: Optional[dict]) -> dict:
+    """前端筛选条件规整成 open_profit 认的结构。"""
+    f = f or {}
+    return {
+        "accounts": [a for a in (f.get("accounts") or []) if a],
+        "cats": [c for c in (f.get("cats") or []) if str(c).strip().isdigit()],
+        "date_from": str(f.get("date_from") or ""),
+        "date_to": str(f.get("date_to") or ""),
+        "kw": str(f.get("kw") or ""),
+        "min_margin": f.get("min_margin"),
+        "max_margin": f.get("max_margin"),
+        "only_sold": bool(f.get("only_sold")),
+        "only_profit": bool(f.get("only_profit")),
+    }
+
+
+@app.get("/api/open-profit")
+async def api_open_profit(
+    days: int = 7,
+    accounts: str = "",
+    cats: str = "",
+    kw: str = "",
+    date_from: str = "",
+    date_to: str = "",
+    min_margin: Optional[float] = None,
+    max_margin: Optional[float] = None,
+    only_sold: int = 0,
+    only_profit: int = 0,
+):
+    """开团利润明细：每次开团 × 每款商品的实际利润率 + 操作账号（读缓存，秒回）。"""
+    f = _op_filters({
+        "accounts": [a.strip() for a in accounts.split(",") if a.strip()],
+        "cats": [c.strip() for c in cats.split(",") if c.strip()],
+        "kw": kw,
+        "date_from": date_from,
+        "date_to": date_to,
+        "min_margin": min_margin,
+        "max_margin": max_margin,
+        "only_sold": only_sold,
+        "only_profit": only_profit,
+    })
+    data = await asyncio.to_thread(open_profit.view, days, f)
+    if data.get("ok"):
+        data["summary"] = open_profit.summary(data.get("rows") or [])
+        data["filters"] = f
+    return data
+
+
+@app.post("/api/open-profit/refresh")
+async def api_open_profit_refresh(days: int = 7, force: int = 0):
+    """后台补齐窗口内的团数据，接口立即返回，前端轮询 /status。"""
+    cfg = load_config()
+    if not cfg.get("auth_token"):
+        raise HTTPException(400, "请先在配置中填写 auth_token")
+    return await asyncio.to_thread(open_profit.start_refresh, cfg, days, bool(force))
+
+
+@app.get("/api/open-profit/status")
+async def api_open_profit_status():
+    return {"ok": True, "state": open_profit.state(),
+            "updated_at": open_profit.load_cache().get("updated_at") or ""}
+
+
+@app.post("/api/open-profit/export")
+async def api_open_profit_export(req: OpenProfitExportReq = OpenProfitExportReq()):
+    """导出开团利润明细（明细 + 按款 + 按账号 + 按日 + 口径）。"""
+    f = _op_filters(req.filters)
+
+    def build() -> bytes:
+        rows = open_profit.apply_filters(open_profit.build_rows(req.days), f)
+        if not rows:
+            raise HTTPException(400, "当前筛选条件下没有数据，无法导出")
+        return open_profit.build_excel(rows, req.days)
+
+    xlsx_bytes = await asyncio.to_thread(build)
+    ts = datetime.now().strftime("%Y%m%d_%H%M")
+    filename = f"开团利润明细_近{req.days}天_{ts}.xlsx"
+    headers = {
+        "Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}",
         "Access-Control-Expose-Headers": "Content-Disposition",
     }
     return StreamingResponse(
