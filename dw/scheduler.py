@@ -1,0 +1,95 @@
+"""APScheduler daemon for continuous server-side ETL and monitoring."""
+import signal
+import sys
+from apscheduler.schedulers.blocking import BlockingScheduler
+from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.interval import IntervalTrigger
+
+from .config import get_logger
+from .db import init_schema
+from .ingest import (
+    _run_with_audit,
+    build_daily_marts,
+    run_alerts,
+    snapshot_daily_uv,
+    sync_leaders_and_child_opens,
+    sync_orders_and_after_sales,
+)
+
+log = get_logger("qjl_dw.scheduler")
+
+
+def main():
+    init_schema()
+    sched = BlockingScheduler(timezone="Asia/Shanghai")
+
+    # 1. Orders & after-sales every 30 minutes (2-day sliding window)
+    sched.add_job(
+        lambda: _run_with_audit("sync_orders_and_after_sales", sync_orders_and_after_sales, days=2),
+        IntervalTrigger(minutes=30),
+        id="sync_orders",
+        max_instances=1,
+        coalesce=True,
+    )
+
+    # 2. Daily UV / wish_count snapshots at 12:30 and 23:55
+    sched.add_job(
+        lambda: _run_with_audit("snapshot_daily_uv", snapshot_daily_uv),
+        CronTrigger(hour=12, minute=30),
+        id="snapshot_uv_midday",
+        max_instances=1,
+        coalesce=True,
+    )
+    sched.add_job(
+        lambda: _run_with_audit("snapshot_daily_uv", snapshot_daily_uv),
+        CronTrigger(hour=23, minute=55),
+        id="snapshot_uv_eod",
+        max_instances=1,
+        coalesce=True,
+    )
+
+    # 3. Leaders & child opens every 2 hours
+    sched.add_job(
+        lambda: _run_with_audit("sync_leaders_and_child_opens", sync_leaders_and_child_opens),
+        IntervalTrigger(hours=2),
+        id="sync_leaders",
+        max_instances=1,
+        coalesce=True,
+    )
+
+    # 4. Daily DM report mart aggregation at 01:05
+    sched.add_job(
+        lambda: _run_with_audit("build_daily_marts", build_daily_marts),
+        CronTrigger(hour=1, minute=5),
+        id="build_marts",
+        max_instances=1,
+        coalesce=True,
+    )
+
+    # 5. Token heartbeat & business alerts every 15 minutes
+    sched.add_job(
+        lambda: _run_with_audit("run_alerts", run_alerts),
+        IntervalTrigger(minutes=15),
+        id="run_alerts",
+        max_instances=1,
+        coalesce=True,
+    )
+
+    def _graceful(signum, _frame):
+        log.info("Received signal %s, shutting down scheduler...", signum)
+        sched.shutdown(wait=False)
+        sys.exit(0)
+
+    signal.signal(signal.SIGTERM, _graceful)
+    signal.signal(signal.SIGINT, _graceful)
+
+    log.info("QJL DW Scheduler started (Asia/Shanghai). Running initial orders/alerts check...")
+    try:
+        _run_with_audit("run_alerts", run_alerts)
+    except Exception:
+        pass
+    sched.start()
+
+
+if __name__ == "__main__":
+    main()

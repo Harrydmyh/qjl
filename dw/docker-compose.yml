@@ -1,0 +1,58 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: qjl-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-qjl_dw}
+      POSTGRES_USER: ${POSTGRES_USER:-qjl}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-qjl_secret}
+      TZ: Asia/Shanghai
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-qjl} -d ${POSTGRES_DB:-qjl_dw}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  etl:
+    build:
+      context: ..
+      dockerfile: dw/Dockerfile
+    container_name: qjl-dw-etl
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-qjl}:${POSTGRES_PASSWORD:-qjl_secret}@postgres:5432/${POSTGRES_DB:-qjl_dw}
+      LOG_DIR: /app/logs
+    volumes:
+      - ../logs:/app/logs
+
+  metabase:
+    image: metabase/metabase:latest
+    container_name: qjl-metabase
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    environment:
+      MB_DB_TYPE: postgres
+      MB_DB_DBNAME: ${POSTGRES_DB:-qjl_dw}
+      MB_DB_PORT: 5432
+      MB_DB_USER: ${POSTGRES_USER:-qjl}
+      MB_DB_PASS: ${POSTGRES_PASSWORD:-qjl_secret}
+      MB_DB_HOST: postgres
+      JAVA_TIMEZONE: Asia/Shanghai
+
+volumes:
+  pg_data:
