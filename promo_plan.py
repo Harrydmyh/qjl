@@ -388,6 +388,44 @@ def _log(x):
     return math.log1p(max(x, 0))
 
 
+HIST_PATH = os.path.join(DATA, "promo_history.json")
+NAME_COOLDOWN = 3      # 同款 N 天内不重复推
+SERIES_PENALTY_DAYS = 2  # 同系列 N 天内降权
+
+
+def load_history(day):
+    """读历史推广记录：返回 (近 N 天已推款名集合, 近 N 天已推系列集合)。"""
+    try:
+        hist = json.load(open(HIST_PATH, encoding="utf-8"))
+    except Exception:
+        hist = {}
+    d0 = datetime.date.fromisoformat(day)
+    names, series = set(), set()
+    for k, v in hist.items():
+        try:
+            gap = (d0 - datetime.date.fromisoformat(k)).days
+        except Exception:
+            continue
+        if 1 <= gap <= NAME_COOLDOWN:
+            names |= set(v.get("names", []))
+        if 1 <= gap <= SERIES_PENALTY_DAYS:
+            series |= set(v.get("series", []))
+    return names, series
+
+
+def save_history(day, plan):
+    try:
+        hist = json.load(open(HIST_PATH, encoding="utf-8"))
+    except Exception:
+        hist = {}
+    hist[day] = {"names": [norm(p["goodsName"]) for p in plan],
+                 "series": sorted({p.get("series") for p in plan if p.get("series")}),
+                 "cats": [p["cat"] for p in plan]}
+    for k in sorted(hist)[:-30]:           # 只留最近 30 天
+        hist.pop(k)
+    json.dump(hist, open(HIST_PATH, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+
+
 def pick(prods, quota, exclude=None):
     """按类目配额贪心取，同类同供货商最多 2 条、同款名不重复。"""
     out, per_sup = [], {}
@@ -544,6 +582,17 @@ def main():
     tang2 = [x for x in tang2 if gate(x) and not badname(x)]
     log(f"闸门后：汤团 {len(tang)} 条、汤团² {len(tang2)} 条")
 
+    # 每天不重样：近 3 天推过的同款直接剔除，近 2 天推过的同系列降权
+    recent_names, recent_series = load_history(day)
+    if recent_names:
+        n0 = len(tang) + len(tang2)
+        tang = [x for x in tang if norm(x["goodsName"]) not in recent_names]
+        tang2 = [x for x in tang2 if norm(x["goodsName"]) not in recent_names]
+        log(f"去重：近{NAME_COOLDOWN}天已推 {len(recent_names)} 款，剔除 {n0 - len(tang) - len(tang2)} 条候选")
+    for x in tang + tang2:
+        if x.get("series") in recent_series:
+            x["score"] -= 3.0
+
     def is_beauty(p):
         n = norm(p["goodsName"])
         return any(w in n for w in BEAUTY)
@@ -575,6 +624,7 @@ def main():
     pj = os.path.join(DATA, f"promo_plan_{day}.json")
     json.dump(out, open(pj, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
 
+    save_history(day, plan)
     log(f"计划 {len(plan)} 条 → {pj}")
     for p in plan:
         log(f"  {p['time']} {CAT.get(p['cat'])} 单{p['ord_y']:>3} UV{p['uv_y']:>4} "

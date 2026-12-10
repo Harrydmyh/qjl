@@ -304,6 +304,15 @@
     <div id="planBox"><div class="empty">读取排期中…</div></div>
   </div>
 
+  <!-- 群推广预告 -->
+  <div class="card">
+    <div class="card-hdr">
+      <div class="card-title">群推广预告文案 <span class="card-sub" id="promoName"></span></div>
+      <div class="actions"><button id="btnCopyPromo" class="btn-link" style="font-size:12px;">复制文案</button></div>
+    </div>
+    <textarea id="promoText" readonly style="width:100%;min-height:140px;max-height:300px;font-size:12px;line-height:1.6;box-sizing:border-box;" placeholder="暂无预告文案（每晚 23:30 自动生成次日文案）"></textarea>
+  </div>
+
   <!-- Reports & Download Section (Supports Mobile & PC) -->
   <div class="card">
     <div class="card-hdr">
@@ -316,6 +325,7 @@
       </div>
     </div>
     <div id="reportsList"><div class="empty">加载表格列表中…</div></div>
+    <div style="text-align:center;margin-top:8px;"><button id="btnToggleReports" class="btn-link" style="font-size:12px;display:none;"></button></div>
     <div style="font-size: 11px; color: var(--dim); margin-top: 8px; line-height: 1.5;">
       📱 <b>手机端下载提示</b>：点击直接下载表格。iOS 端可保存至「文件」App 或用 Numbers / WPS 打开；微信内点击后选择右上角「用其他应用打开」；安卓浏览器下载后即可调用 WPS / Office 查看。
     </div>
@@ -694,6 +704,22 @@ $('btnCollToggle').onclick = async () => {
 };
 
 // ── Reports & Download List ──
+let reportsExpanded = false;
+async function loadPromo(){
+  try {
+    const r = await api('/api/auto/promo');
+    $('promoName').textContent = r.name ? '· ' + r.name : '';
+    $('promoText').value = r.text || '';
+  } catch(e) {}
+}
+document.addEventListener('DOMContentLoaded', () => {
+  $('btnCopyPromo').onclick = async () => {
+    const t = $('promoText').value; if (!t) return;
+    try { await navigator.clipboard.writeText(t); } catch(e) { $('promoText').select(); document.execCommand('copy'); }
+    showToast('已复制');
+  };
+  loadPromo();
+});
 async function loadReports(){
   try {
     const r = await api('/api/auto/reports');
@@ -702,10 +728,11 @@ async function loadReports(){
       $('reportsList').innerHTML = '<div class="empty">周报目录下暂无 Excel 表格</div>';
       return;
     }
-    const html = files.map(f => {
+    const LIM = 5;
+    const html = files.map((f, i) => {
       const dlUrl = `/api/auto/download?file=${encodeURIComponent(f.name)}&k=${encodeURIComponent(ACCESS_KEY)}`;
       return `
-        <div class="report-item">
+        <div class="report-item"${i >= LIM && !reportsExpanded ? ' style="display:none"' : ''}>
           <div class="report-left">
             <span class="report-icon">📊</span>
             <div>
@@ -719,6 +746,10 @@ async function loadReports(){
         </div>`;
     }).join('');
     $('reportsList').innerHTML = `<div class="report-list">${html}</div>`;
+    const tg = $('btnToggleReports');
+    tg.style.display = files.length > LIM ? '' : 'none';
+    tg.textContent = reportsExpanded ? '收起' : `展开全部（共 ${files.length} 份）`;
+    tg.onclick = () => { reportsExpanded = !reportsExpanded; loadReports(); };
   } catch(e) {
     $('reportsList').innerHTML = `<div class="empty">加载表格失败: ${esc(e.message)}</div>`;
   }

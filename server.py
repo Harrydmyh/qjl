@@ -1061,6 +1061,18 @@ async def auto_reports():
     return {"ok": True, "files": files}
 
 
+@app.get("/api/auto/promo")
+async def auto_promo():
+    """最新一份社群推广预告文案（周报/群推广预告_*.txt）。"""
+    d = Path(__file__).parent / "周报"
+    fs = sorted(d.glob("群推广预告_*.txt"), key=lambda f: f.name, reverse=True)
+    if not fs:
+        return {"ok": True, "name": "", "text": ""}
+    f = fs[0]
+    return {"ok": True, "name": f.name, "text": f.read_text(encoding="utf-8"),
+            "html": f.name.replace("预告", "计划").replace(".txt", ".html")}
+
+
 @app.get("/api/auto/download")
 async def auto_download(file: str = ""):
     if not file:
