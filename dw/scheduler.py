@@ -1,4 +1,5 @@
 """APScheduler daemon for continuous server-side ETL and monitoring."""
+import datetime
 import signal
 import sys
 from apscheduler.schedulers.blocking import BlockingScheduler
@@ -62,6 +63,18 @@ def main():
         lambda: _run_with_audit("build_daily_marts", build_daily_marts),
         CronTrigger(hour=1, minute=5),
         id="build_marts",
+        max_instances=1,
+        coalesce=True,
+    )
+
+    # 4b. 当天宽表每小时重算两次（:20 / :50，紧跟 :16 / :46 的订单同步）
+    #     不刷的话看板永远只能看到"昨天"，因为 01:05 那次只建前一天。
+    sched.add_job(
+        lambda: _run_with_audit(
+            "build_today_marts", build_daily_marts, stat_date=datetime.date.today()
+        ),
+        CronTrigger(minute="20,50"),
+        id="build_marts_today",
         max_instances=1,
         coalesce=True,
     )

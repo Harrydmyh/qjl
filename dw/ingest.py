@@ -63,6 +63,21 @@ def _parse_dt(val) -> datetime.datetime | None:
     return None
 
 
+def _dedupe(rows: list[tuple], key_cols: int) -> list[tuple]:
+    """按前 key_cols 列去重（保留最后一条）。
+
+    平台偶尔会在不同分页里重复返回同一单/同一售后，直接 execute_values 会触发
+    `ON CONFLICT DO UPDATE command cannot affect row a second time`（2026-12-10
+    10:46 / 11:16 两次同步就是这么挂的）。
+    """
+    if not rows:
+        return rows
+    seen = {}
+    for r in rows:
+        seen[r[:key_cols]] = r
+    return list(seen.values())
+
+
 def send_wecom(markdown_text: str):
     if not WECOM_WEBHOOK_URL:
         log.info("WECOM_WEBHOOK_URL not set; alert skipped:\n%s", markdown_text)
@@ -137,6 +152,7 @@ def sync_orders_and_after_sales(days: int = 2, max_as_pages: int = 20) -> tuple[
         if pg % 10 == 0:
             log.info("sync_orders progress: page=%d orders=%d items=%d", pg, order_count, len(order_rows))
 
+    order_rows = _dedupe(order_rows, 2)
     n_orders = upsert_batch(
         """
         INSERT INTO fact_orders (
@@ -176,6 +192,7 @@ def sync_orders_and_after_sales(days: int = 2, max_as_pages: int = 20) -> tuple[
                     r.get("ghName") or "", datetime.datetime.now(datetime.timezone.utc),
                 ))
 
+    as_rows = _dedupe(as_rows, 2)
     n_as = upsert_batch(
         """
         INSERT INTO fact_after_sales (
@@ -431,19 +448,22 @@ def sync_leaders_and_child_opens(enrich_limit: int = 80, act_scan_limit: int = 1
     return n_leaders + n_children, f"leaders={n_leaders} enriched={len(enriched)} child_opens={n_children}"
 
 
-# ------------------------------------------------------------------ Job 4: 凌晨聚合 4 张宽表
+# ------------------------------------------------------------------ Job 4: 宽表聚合（可重算某一天，含当天）
 def build_daily_marts(stat_date: datetime.date | None = None) -> tuple[int, str]:
+    """重算指定日期（默认昨天）的 4 张宽表。幂等，可重复跑；当天数据可每小时刷新。"""
     target = stat_date or (datetime.date.today() - datetime.timedelta(days=1))
     prev = target - datetime.timedelta(days=1)
 
     with get_conn() as conn:
         with conn.cursor() as cur:
-            # 1. dm_activity_daily
+            # 1. dm_activity_daily —— 以「当天有单/有UV/有子团开团/有活动档案」的活动为全集。
+            #    早期版本从 dim_activities 出发 LEFT JOIN 订单，活动档案不全（只同步到几百个），
+            #    当天有单的活动八成不在档案里 → GMV 少一个数量级。这里改成先并集再左连档案。
             cur.execute(
                 """
                 WITH ord AS (
                     SELECT
-                        COALESCE(NULLIF(pact_id, 0), act_id) AS root_act_id,
+                        COALESCE(NULLIF(pact_id, 0), act_id) AS act_id,
                         COUNT(DISTINCT uid) AS buyer_count,
                         COUNT(DISTINCT order_no) AS order_count,
                         ROUND(SUM(pay_amount_fen) / 100.0, 2) AS gmv_yuan,
@@ -452,12 +472,12 @@ def build_daily_marts(stat_date: datetime.date | None = None) -> tuple[int, str]
                         MAX(activity_name) AS activity_name,
                         MAX(supplier_name) AS supplier_name
                     FROM fact_orders
-                    WHERE order_date = %s
+                    WHERE order_date = %s AND act_id IS NOT NULL
                     GROUP BY 1
                 ),
                 asf AS (
                     SELECT
-                        COALESCE(NULLIF(o.pact_id, 0), o.act_id) AS root_act_id,
+                        COALESCE(NULLIF(o.pact_id, 0), o.act_id) AS act_id,
                         COUNT(DISTINCT CASE WHEN a.as_type = 1 THEN a.as_order_no END) AS only_refund_cnt,
                         COUNT(DISTINCT CASE WHEN a.as_type = 2 THEN a.as_order_no END) AS return_refund_cnt,
                         COUNT(DISTINCT CASE WHEN a.as_type = 3 THEN a.as_order_no END) AS exchange_cnt
@@ -475,99 +495,228 @@ def build_daily_marts(stat_date: datetime.date | None = None) -> tuple[int, str]
                     WHERE c.stat_date = %s
                 ),
                 opens AS (
-                    SELECT parent_act_id, COUNT(*) AS help_act_count
+                    SELECT parent_act_id AS act_id, COUNT(*) AS help_act_count
                     FROM fact_child_open_logs WHERE open_date = %s
                     GROUP BY 1
+                ),
+                top3 AS (
+                    SELECT act_id, STRING_AGG(superior_gh_name, '、' ORDER BY gmv_fen DESC) AS top3_leaders
+                    FROM (
+                        SELECT
+                            COALESCE(NULLIF(pact_id, 0), act_id) AS act_id,
+                            superior_gh_name,
+                            SUM(pay_amount_fen) AS gmv_fen,
+                            ROW_NUMBER() OVER (
+                                PARTITION BY COALESCE(NULLIF(pact_id, 0), act_id)
+                                ORDER BY SUM(pay_amount_fen) DESC
+                            ) AS rn
+                        FROM fact_orders
+                        WHERE order_date = %s
+                          AND pgh_id <> ''
+                          AND COALESCE(superior_gh_name, '') <> ''
+                        GROUP BY 1, 2
+                    ) x
+                    WHERE x.rn <= 3
+                    GROUP BY 1
+                ),
+                acts AS (
+                    SELECT act_id FROM ord
+                    UNION SELECT act_id FROM uv
+                    UNION SELECT act_id FROM opens
+                    UNION SELECT act_id FROM dim_activities
                 )
                 INSERT INTO dm_activity_daily (
                     stat_date, act_id, activity_name, publish_time, activity_status,
                     supplier_name, category_l1, help_act_count, buyer_count, order_count,
                     gmv_yuan, refund_yuan, uv_delta, conversion_rate, repurchase_rate,
-                    only_refund_cnt, return_refund_cnt, exchange_cnt, updated_at
+                    top3_leaders, only_refund_cnt, return_refund_cnt, exchange_cnt, updated_at
                 )
                 SELECT
-                    %s, d.act_id, COALESCE(d.activity_name, o.activity_name), d.create_time, d.activity_status,
-                    COALESCE(NULLIF(d.supplier_name, ''), o.supplier_name), d.category_l1,
+                    %s, a.act_id,
+                    COALESCE(NULLIF(d.activity_name, ''), o.activity_name),
+                    d.create_time, d.activity_status,
+                    COALESCE(NULLIF(d.supplier_name, ''), o.supplier_name),
+                    d.category_l1,
                     COALESCE(op.help_act_count, 0), COALESCE(o.buyer_count, 0), COALESCE(o.order_count, 0),
                     COALESCE(o.gmv_yuan, 0), COALESCE(o.refund_yuan, 0), COALESCE(u.uv_delta, 0),
                     CASE WHEN COALESCE(u.uv_delta, 0) > 0 THEN ROUND(COALESCE(o.buyer_count, 0)::numeric / u.uv_delta, 4) ELSE 0 END,
                     CASE WHEN COALESCE(o.buyer_count, 0) > 0 THEN ROUND(COALESCE(o.repeat_buyers, 0)::numeric / o.buyer_count, 4) ELSE 0 END,
+                    t3.top3_leaders,
                     COALESCE(af.only_refund_cnt, 0), COALESCE(af.return_refund_cnt, 0), COALESCE(af.exchange_cnt, 0),
                     NOW()
-                FROM dim_activities d
-                LEFT JOIN ord o ON o.root_act_id = d.act_id
-                LEFT JOIN asf af ON af.root_act_id = d.act_id
-                LEFT JOIN uv u ON u.act_id = d.act_id
-                LEFT JOIN opens op ON op.parent_act_id = d.act_id
-                WHERE o.order_count > 0 OR op.help_act_count > 0 OR u.uv_delta > 0
+                FROM acts a
+                LEFT JOIN dim_activities d ON d.act_id = a.act_id
+                LEFT JOIN ord o ON o.act_id = a.act_id
+                LEFT JOIN asf af ON af.act_id = a.act_id
+                LEFT JOIN uv u ON u.act_id = a.act_id
+                LEFT JOIN opens op ON op.act_id = a.act_id
+                LEFT JOIN top3 t3 ON t3.act_id = a.act_id
+                WHERE COALESCE(o.order_count, 0) > 0
+                   OR COALESCE(op.help_act_count, 0) > 0
+                   OR COALESCE(u.uv_delta, 0) > 0
                 ON CONFLICT (stat_date, act_id) DO UPDATE SET
                     buyer_count = EXCLUDED.buyer_count, order_count = EXCLUDED.order_count,
                     gmv_yuan = EXCLUDED.gmv_yuan, refund_yuan = EXCLUDED.refund_yuan,
                     uv_delta = EXCLUDED.uv_delta, conversion_rate = EXCLUDED.conversion_rate,
                     repurchase_rate = EXCLUDED.repurchase_rate,
+                    top3_leaders = EXCLUDED.top3_leaders,
                     only_refund_cnt = EXCLUDED.only_refund_cnt,
                     return_refund_cnt = EXCLUDED.return_refund_cnt,
                     exchange_cnt = EXCLUDED.exchange_cnt, updated_at = NOW()
                 """,
-                (target, target, prev, target, target, target),
+                (target, target, prev, target, target, target, target),
             )
             c1 = cur.rowcount
 
-            # 2. dm_goods_daily
+            # 2. dm_goods_daily —— 销量/GMV 一律按订单商品明细算；快照只提供 UV/心愿单。
+            #    早期版本整张表来自 12:30 的商品榜快照，当天只有几十件销量，和订单差两个数量级。
             cur.execute(
                 """
+                WITH ord AS (
+                    SELECT
+                        act_goods_id AS goods_id,
+                        MAX(goods_name) AS goods_name,
+                        SUM(buy_count) AS buy_quantity,
+                        COUNT(DISTINCT order_no) AS order_count,
+                        COUNT(DISTINCT uid) AS buyer_count,
+                        COUNT(DISTINCT CASE WHEN user_goods_again_num > 0 THEN uid END) AS repeat_buyer_count,
+                        SUM(pay_amount_fen) AS gmv_fen,
+                        SUM(refund_amount_fen) AS refund_fen
+                    FROM fact_orders
+                    WHERE order_date = %s AND act_goods_id IS NOT NULL
+                    GROUP BY 1
+                ),
+                asf AS (
+                    SELECT
+                        o.act_goods_id AS goods_id,
+                        COUNT(DISTINCT CASE WHEN a.as_type = 1 THEN a.as_order_no END) AS only_refund_cnt,
+                        COUNT(DISTINCT CASE WHEN a.as_type = 2 THEN a.as_order_no END) AS return_refund_cnt,
+                        COUNT(DISTINCT CASE WHEN a.as_type = 3 THEN a.as_order_no END) AS exchange_cnt
+                    FROM fact_after_sales a
+                    JOIN fact_orders o ON a.order_no = o.order_no
+                    WHERE a.as_date = %s AND o.act_goods_id IS NOT NULL
+                    GROUP BY 1
+                ),
+                snap AS (
+                    SELECT goods_id, MAX(goods_name) AS goods_name, MAX(uv) AS uv, MAX(wish_count) AS wish_count
+                    FROM snap_daily_goods
+                    WHERE stat_date = %s
+                    GROUP BY 1
+                ),
+                base AS (
+                    SELECT goods_id FROM ord
+                    UNION SELECT goods_id FROM snap
+                )
                 INSERT INTO dm_goods_daily (
                     stat_date, goods_id, goods_name, sales_rank, buy_quantity, gmv_yuan,
-                    uv, conversion_rate, wish_count, updated_at
+                    buyer_count, order_count, repeat_buyer_count, repurchase_rate,
+                    uv, conversion_rate, refund_yuan, return_refund_cnt, only_refund_cnt,
+                    exchange_cnt, refund_rate, wish_count, updated_at
                 )
                 SELECT
-                    stat_date, goods_id, goods_name,
-                    ROW_NUMBER() OVER (ORDER BY buy_quantity DESC, gmv_fen DESC),
-                    buy_quantity, ROUND(gmv_fen / 100.0, 2),
-                    uv, turn_rate, wish_count, NOW()
-                FROM snap_daily_goods
-                WHERE stat_date = %s
+                    %s, b.goods_id,
+                    COALESCE(NULLIF(o.goods_name, ''), s.goods_name),
+                    ROW_NUMBER() OVER (ORDER BY COALESCE(o.gmv_fen, 0) DESC, COALESCE(o.buy_quantity, 0) DESC),
+                    COALESCE(o.buy_quantity, 0), ROUND(COALESCE(o.gmv_fen, 0) / 100.0, 2),
+                    COALESCE(o.buyer_count, 0), COALESCE(o.order_count, 0), COALESCE(o.repeat_buyer_count, 0),
+                    CASE WHEN COALESCE(o.buyer_count, 0) > 0
+                         THEN ROUND(COALESCE(o.repeat_buyer_count, 0)::numeric / o.buyer_count, 4) ELSE 0 END,
+                    COALESCE(s.uv, 0),
+                    CASE WHEN COALESCE(s.uv, 0) > 0
+                         THEN ROUND(COALESCE(o.buyer_count, 0)::numeric / s.uv, 4) ELSE 0 END,
+                    ROUND(COALESCE(o.refund_fen, 0) / 100.0, 2),
+                    COALESCE(af.return_refund_cnt, 0), COALESCE(af.only_refund_cnt, 0), COALESCE(af.exchange_cnt, 0),
+                    CASE WHEN COALESCE(o.gmv_fen, 0) > 0
+                         THEN ROUND(COALESCE(o.refund_fen, 0)::numeric / o.gmv_fen, 4) ELSE 0 END,
+                    COALESCE(s.wish_count, 0), NOW()
+                FROM base b
+                LEFT JOIN ord o ON o.goods_id = b.goods_id
+                LEFT JOIN snap s ON s.goods_id = b.goods_id
+                LEFT JOIN asf af ON af.goods_id = b.goods_id
                 ON CONFLICT (stat_date, goods_id) DO UPDATE SET
-                    sales_rank = EXCLUDED.sales_rank, buy_quantity = EXCLUDED.buy_quantity,
-                    gmv_yuan = EXCLUDED.gmv_yuan, uv = EXCLUDED.uv,
-                    conversion_rate = EXCLUDED.conversion_rate, wish_count = EXCLUDED.wish_count,
-                    updated_at = NOW()
+                    goods_name = EXCLUDED.goods_name, sales_rank = EXCLUDED.sales_rank,
+                    buy_quantity = EXCLUDED.buy_quantity, gmv_yuan = EXCLUDED.gmv_yuan,
+                    buyer_count = EXCLUDED.buyer_count, order_count = EXCLUDED.order_count,
+                    repeat_buyer_count = EXCLUDED.repeat_buyer_count,
+                    repurchase_rate = EXCLUDED.repurchase_rate,
+                    uv = EXCLUDED.uv, conversion_rate = EXCLUDED.conversion_rate,
+                    refund_yuan = EXCLUDED.refund_yuan,
+                    return_refund_cnt = EXCLUDED.return_refund_cnt,
+                    only_refund_cnt = EXCLUDED.only_refund_cnt,
+                    exchange_cnt = EXCLUDED.exchange_cnt, refund_rate = EXCLUDED.refund_rate,
+                    wish_count = EXCLUDED.wish_count, updated_at = NOW()
                 """,
-                (target,),
+                (target, target, target, target),
             )
             c2 = cur.rowcount
 
-            # 3. dm_leader_act_daily
-            cur.execute(
-                """
-                INSERT INTO dm_leader_act_daily (
-                    stat_date, leader_gh_id, leader_name, parent_act_id, activity_name,
-                    child_act_id, buyer_count, order_count, gmv_yuan, avg_order_yuan, refund_yuan, updated_at
-                )
-                SELECT
-                    %s, pgh_id, MAX(superior_gh_name), MAX(pact_id), MAX(activity_name),
-                    act_id, COUNT(DISTINCT uid), COUNT(DISTINCT order_no),
-                    ROUND(SUM(pay_amount_fen) / 100.0, 2),
-                    CASE WHEN COUNT(DISTINCT order_no) > 0 THEN ROUND((SUM(pay_amount_fen) / 100.0) / COUNT(DISTINCT order_no), 2) ELSE 0 END,
-                    ROUND(SUM(refund_amount_fen) / 100.0, 2), NOW()
-                FROM fact_orders
-                WHERE order_date = %s AND pgh_id <> ''
-                GROUP BY pgh_id, act_id
-                ON CONFLICT (stat_date, leader_gh_id, child_act_id) DO UPDATE SET
-                    buyer_count = EXCLUDED.buyer_count, order_count = EXCLUDED.order_count,
-                    gmv_yuan = EXCLUDED.gmv_yuan, avg_order_yuan = EXCLUDED.avg_order_yuan,
-                    refund_yuan = EXCLUDED.refund_yuan, updated_at = NOW()
-                """,
-                (target, target),
-            )
-            c3 = cur.rowcount
-
-            # 4. dm_leader_daily
+            # 3. dm_leader_act_daily —— 子团维度；0 成交的团也进（开团但没卖动同样要看）
             cur.execute(
                 """
                 WITH ord AS (
                     SELECT
                         pgh_id AS leader_gh_id,
+                        act_id AS child_act_id,
+                        MAX(superior_gh_name) AS leader_name,
+                        MAX(pact_id) AS parent_act_id,
+                        MAX(activity_name) AS activity_name,
+                        COUNT(DISTINCT uid) AS buyer_count,
+                        COUNT(DISTINCT order_no) AS order_count,
+                        ROUND(SUM(pay_amount_fen) / 100.0, 2) AS gmv_yuan,
+                        CASE WHEN COUNT(DISTINCT order_no) > 0
+                             THEN ROUND((SUM(pay_amount_fen) / 100.0) / COUNT(DISTINCT order_no), 2) ELSE 0 END AS avg_order_yuan,
+                        ROUND(SUM(refund_amount_fen) / 100.0, 2) AS refund_yuan
+                    FROM fact_orders
+                    WHERE order_date = %s AND pgh_id <> ''
+                    GROUP BY 1, 2
+                ),
+                kids AS (
+                    SELECT child_act_id, leader_gh_id, leader_name, parent_act_id, create_time AS open_time
+                    FROM fact_child_open_logs
+                    WHERE open_date = %s AND leader_gh_id <> ''
+                ),
+                base AS (
+                    SELECT leader_gh_id, child_act_id FROM ord
+                    UNION SELECT leader_gh_id, child_act_id FROM kids
+                )
+                INSERT INTO dm_leader_act_daily (
+                    stat_date, leader_gh_id, leader_name, parent_act_id, activity_name,
+                    child_act_id, open_time, buyer_count, order_count, gmv_yuan,
+                    avg_order_yuan, refund_yuan, updated_at
+                )
+                SELECT
+                    %s, b.leader_gh_id,
+                    COALESCE(NULLIF(o.leader_name, ''), NULLIF(k.leader_name, ''), l.gh_name, b.leader_gh_id),
+                    COALESCE(o.parent_act_id, k.parent_act_id),
+                    COALESCE(NULLIF(o.activity_name, ''), d.activity_name),
+                    b.child_act_id, k.open_time,
+                    COALESCE(o.buyer_count, 0), COALESCE(o.order_count, 0),
+                    COALESCE(o.gmv_yuan, 0), COALESCE(o.avg_order_yuan, 0), COALESCE(o.refund_yuan, 0),
+                    NOW()
+                FROM base b
+                LEFT JOIN ord o ON o.leader_gh_id = b.leader_gh_id AND o.child_act_id = b.child_act_id
+                LEFT JOIN kids k ON k.child_act_id = b.child_act_id
+                LEFT JOIN dim_leaders l ON l.gh_id = b.leader_gh_id
+                LEFT JOIN dim_activities d ON d.act_id = COALESCE(o.parent_act_id, k.parent_act_id)
+                WHERE COALESCE(o.order_count, 0) > 0 OR k.child_act_id IS NOT NULL
+                ON CONFLICT (stat_date, leader_gh_id, child_act_id) DO UPDATE SET
+                    leader_name = EXCLUDED.leader_name, parent_act_id = EXCLUDED.parent_act_id,
+                    activity_name = EXCLUDED.activity_name, open_time = EXCLUDED.open_time,
+                    buyer_count = EXCLUDED.buyer_count, order_count = EXCLUDED.order_count,
+                    gmv_yuan = EXCLUDED.gmv_yuan, avg_order_yuan = EXCLUDED.avg_order_yuan,
+                    refund_yuan = EXCLUDED.refund_yuan, updated_at = NOW()
+                """,
+                (target, target, target),
+            )
+            c3 = cur.rowcount
+
+            # 4. dm_leader_daily —— 团长日榜；有单或有开团的团长都保留（不再依赖档案表）
+            cur.execute(
+                """
+                WITH ord AS (
+                    SELECT
+                        pgh_id AS leader_gh_id,
+                        MAX(superior_gh_name) AS leader_name,
                         COUNT(DISTINCT act_id) AS paid_act_count,
                         COUNT(DISTINCT order_no) AS order_count,
                         COUNT(DISTINCT uid) AS buyer_count,
@@ -577,50 +726,80 @@ def build_daily_marts(stat_date: datetime.date | None = None) -> tuple[int, str]
                     WHERE order_date = %s AND pgh_id <> ''
                     GROUP BY 1
                 ),
+                top3 AS (
+                    SELECT leader_gh_id, STRING_AGG(activity_name, '、' ORDER BY gmv_fen DESC) AS top3_acts
+                    FROM (
+                        SELECT
+                            pgh_id AS leader_gh_id,
+                            activity_name,
+                            SUM(pay_amount_fen) AS gmv_fen,
+                            ROW_NUMBER() OVER (PARTITION BY pgh_id ORDER BY SUM(pay_amount_fen) DESC) AS rn
+                        FROM fact_orders
+                        WHERE order_date = %s AND pgh_id <> '' AND COALESCE(activity_name, '') <> ''
+                        GROUP BY 1, 2
+                    ) x
+                    WHERE x.rn <= 3
+                    GROUP BY 1
+                ),
                 op AS (
                     SELECT
                         leader_gh_id,
                         COUNT(*) AS open_count,
-                        STRING_AGG(open_hour || ':00(' || cnt || ')', '##' ORDER BY open_hour) AS open_hour_dist
+                        STRING_AGG(open_hour || ':00(' || cnt || ')', '、' ORDER BY open_hour) AS open_hour_dist
                     FROM (
                         SELECT leader_gh_id, open_hour, COUNT(*) AS cnt
                         FROM fact_child_open_logs WHERE open_date = %s AND leader_gh_id <> ''
                         GROUP BY 1, 2
                     ) t
                     GROUP BY 1
+                ),
+                base AS (
+                    SELECT gh_id AS leader_gh_id FROM dim_leaders
+                    UNION SELECT leader_gh_id FROM ord
+                    UNION SELECT leader_gh_id FROM op
                 )
                 INSERT INTO dm_leader_daily (
                     stat_date, leader_gh_id, leader_name, user_nick_name, create_relation_time,
                     fans_num, province, city, latest_help_sale_time,
                     open_count, paid_act_count, order_count, buyer_count,
-                    gmv_yuan, net_gmv_yuan, avg_order_yuan, open_hour_dist,
+                    gmv_yuan, net_gmv_yuan, avg_order_yuan, top3_acts, open_hour_dist,
                     eval_activity, eval_order, eval_gmv, updated_at
                 )
                 SELECT
-                    %s, l.gh_id, l.gh_name, l.user_nick_name, l.create_relation_time,
-                    l.fans_num, l.province, l.city, l.latest_help_sale_time,
+                    %s, b.leader_gh_id,
+                    COALESCE(NULLIF(l.gh_name, ''), NULLIF(o.leader_name, ''), b.leader_gh_id),
+                    l.user_nick_name, l.create_relation_time,
+                    COALESCE(l.fans_num, 0), l.province, l.city, l.latest_help_sale_time,
                     COALESCE(op.open_count, 0), COALESCE(o.paid_act_count, 0),
                     COALESCE(o.order_count, 0), COALESCE(o.buyer_count, 0),
                     COALESCE(o.gmv_yuan, 0), COALESCE(o.net_gmv_yuan, 0),
-                    CASE WHEN COALESCE(o.order_count, 0) > 0 THEN ROUND(o.gmv_yuan / o.order_count, 2) ELSE 0 END,
-                    COALESCE(op.open_hour_dist, ''),
-                    CASE WHEN COALESCE(op.open_count, 0) >= 10 THEN '优秀' WHEN COALESCE(op.open_count, 0) >= 3 THEN '一般' ELSE '较差' END,
-                    CASE WHEN COALESCE(o.order_count, 0) >= 10 THEN '优秀' WHEN COALESCE(o.order_count, 0) >= 2 THEN '一般' ELSE '较差' END,
-                    CASE WHEN COALESCE(o.gmv_yuan, 0) >= 500 THEN '优秀' WHEN COALESCE(o.gmv_yuan, 0) >= 100 THEN '一般' ELSE '较差' END,
+                    CASE WHEN COALESCE(o.order_count, 0) > 0
+                         THEN ROUND(COALESCE(o.gmv_yuan, 0) / o.order_count, 2) ELSE 0 END,
+                    t3.top3_acts, COALESCE(op.open_hour_dist, ''),
+                    CASE WHEN COALESCE(op.open_count, 0) >= 10 THEN '优秀'
+                         WHEN COALESCE(op.open_count, 0) >= 3 THEN '一般' ELSE '较差' END,
+                    CASE WHEN COALESCE(o.order_count, 0) >= 10 THEN '优秀'
+                         WHEN COALESCE(o.order_count, 0) >= 2 THEN '一般' ELSE '较差' END,
+                    CASE WHEN COALESCE(o.gmv_yuan, 0) >= 500 THEN '优秀'
+                         WHEN COALESCE(o.gmv_yuan, 0) >= 100 THEN '一般' ELSE '较差' END,
                     NOW()
-                FROM dim_leaders l
-                LEFT JOIN ord o ON o.leader_gh_id = l.gh_id
-                LEFT JOIN op ON op.leader_gh_id = l.gh_id
+                FROM base b
+                LEFT JOIN dim_leaders l ON l.gh_id = b.leader_gh_id
+                LEFT JOIN ord o ON o.leader_gh_id = b.leader_gh_id
+                LEFT JOIN op ON op.leader_gh_id = b.leader_gh_id
+                LEFT JOIN top3 t3 ON t3.leader_gh_id = b.leader_gh_id
                 WHERE COALESCE(o.order_count, 0) > 0 OR COALESCE(op.open_count, 0) > 0
                 ON CONFLICT (stat_date, leader_gh_id) DO UPDATE SET
+                    leader_name = EXCLUDED.leader_name,
                     open_count = EXCLUDED.open_count, paid_act_count = EXCLUDED.paid_act_count,
                     order_count = EXCLUDED.order_count, buyer_count = EXCLUDED.buyer_count,
                     gmv_yuan = EXCLUDED.gmv_yuan, net_gmv_yuan = EXCLUDED.net_gmv_yuan,
-                    avg_order_yuan = EXCLUDED.avg_order_yuan, open_hour_dist = EXCLUDED.open_hour_dist,
+                    avg_order_yuan = EXCLUDED.avg_order_yuan, top3_acts = EXCLUDED.top3_acts,
+                    open_hour_dist = EXCLUDED.open_hour_dist,
                     eval_activity = EXCLUDED.eval_activity, eval_order = EXCLUDED.eval_order,
                     eval_gmv = EXCLUDED.eval_gmv, updated_at = NOW()
                 """,
-                (target, target, target),
+                (target, target, target, target),
             )
             c4 = cur.rowcount
 
@@ -682,6 +861,8 @@ def main():
     ap.add_argument("--job", choices=["orders", "uv", "leaders", "marts", "alerts", "all"], help="Run a specific job")
     ap.add_argument("--days", type=int, default=2, help="Lookback days for orders sync (e.g., 30 for backfill)")
     ap.add_argument("--date", type=str, default="", help="Target YYYY-MM-DD for marts")
+    ap.add_argument("--from", dest="date_from", type=str, default="", help="Marts backfill start YYYY-MM-DD")
+    ap.add_argument("--to", dest="date_to", type=str, default="", help="Marts backfill end YYYY-MM-DD (default: today)")
     args = ap.parse_args()
 
     if args.init_db:
@@ -696,8 +877,18 @@ def main():
     if args.job in ("leaders", "all"):
         _run_with_audit("sync_leaders_and_child_opens", sync_leaders_and_child_opens)
     if args.job in ("marts", "all"):
-        dt = datetime.date.fromisoformat(args.date) if args.date else None
-        _run_with_audit("build_daily_marts", build_daily_marts, stat_date=dt)
+        if args.date_from:
+            d0 = datetime.date.fromisoformat(args.date_from)
+            d1 = datetime.date.fromisoformat(args.date_to) if args.date_to else datetime.date.today()
+            if d0 > d1:
+                raise SystemExit("--from 必须早于 --to")
+            day = d0
+            while day <= d1:
+                _run_with_audit("build_daily_marts", build_daily_marts, stat_date=day)
+                day += datetime.timedelta(days=1)
+        else:
+            dt = datetime.date.fromisoformat(args.date) if args.date else None
+            _run_with_audit("build_daily_marts", build_daily_marts, stat_date=dt)
     if args.job in ("alerts", "all"):
         _run_with_audit("run_alerts", run_alerts)
 

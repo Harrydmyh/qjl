@@ -100,9 +100,31 @@ class QJLClient:
         )
         return res
 
-    def iter_orders(self, begin_utc: str, end_utc: str, page_size: int = 100):
+    @staticmethod
+    def _has_next(d: dict, page: int, page_size: int, got: int) -> bool:
+        """判断是否还有下一页。
+
+        平台各接口翻页字段不统一：
+        - 订单列表返回 `pageInfo: {isNext, allPage, totalCounts}`，**没有** `hasNextPage`
+          （isNext=2 表示有下一页，0 表示最后一页）；
+        - 售后 / 主页 feed 返回顶层 `hasNextPage`；
+        - 个别接口什么都不返回，只能靠"本页是否满页"猜。
+        早期只判 `hasNextPage`，导致订单永远只拉第一页 100 单。这里统一兜住。
+        """
+        pi = d.get("pageInfo") or {}
+        if pi:
+            if "isNext" in pi:
+                return bool(pi.get("isNext"))
+            total_pages = pi.get("allPage")
+            if total_pages:
+                return page < int(total_pages)
+        if "hasNextPage" in d:
+            return bool(d.get("hasNextPage"))
+        return got >= page_size
+
+    def iter_orders(self, begin_utc: str, end_utc: str, page_size: int = 100, max_pages: int = 200):
         page = 1
-        while True:
+        while page <= max_pages:
             res = self.request(
                 "POST",
                 f"/order-certificate/api/mina/homepage_certificate/query_order_certificate_list?page={page}&pageSize={page_size}",
@@ -124,7 +146,7 @@ class QJLClient:
             if not lst:
                 break
             yield page, lst
-            if not d.get("hasNextPage"):
+            if not self._has_next(d, page, page_size, len(lst)):
                 break
             page += 1
 

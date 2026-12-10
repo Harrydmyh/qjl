@@ -93,6 +93,32 @@ docker compose -f dw/docker-compose.yml --env-file dw/.env up -d --build
    - 收到企微 `Token 已失效` 告警后，更新 `dw/.env` 中的 `QJL_TOKEN`；
    - 重启 ETL 容器：`docker compose -f dw/docker-compose.yml restart etl`；
    - 如中间断更超过 2 天，手动补跑：`docker exec -it qjl-dw-etl python -m dw.ingest --job orders --days 7`。
+   - 补跑宽表：`docker exec -it qjl-dw-etl python -m dw.ingest --job marts --from 2026-12-01 --to 2026-12-10`（逐日重算，幂等）。
+
+---
+
+## 4.1 2026-12-10 修复记录（重要，看板口径变了）
+
+1. **订单分页只拉第一页（真 bug）**：订单列表接口的翻页字段是 `pageInfo.isNext / allPage / totalCounts`，
+   并没有 `hasNextPage`。旧代码判 `hasNextPage` 恒为 None，每次同步取完 100 单就停 —— 12-09 只补到
+   120/277 单。现改为统一判 `pageInfo`（售后/feed 仍走 `hasNextPage`），2 天窗口一跑就是 6 页 ~550 单。
+2. **`dm_activity_daily` 口径修正**：旧版从 `dim_activities`（只同步到几百个活动）出发 LEFT JOIN 订单，
+   当天有单的 86 个活动只命中 11 个 → 日 GMV 1280 元 vs 明细 17717 元（差一个数量级）。
+   现改为「有单 / 有 UV / 有子团开团 / 有活动档案」四者并集为全集，再左连档案补名字与类目。
+   另外补上了 `top3_leaders`（Top3 团长）。
+3. **`dm_goods_daily` 口径修正**：旧版整表来自 12:30 抓的商品榜快照，当天只有 30 件销量；
+   现销量/GMV/退款/复购一律由 `fact_orders`+`fact_after_sales` 聚合，快照只提供 UV / 心愿单。
+4. **`dm_leader_act_daily` / `dm_leader_daily` 不再依赖档案表**：改为「有单 ∪ 有开团 ∪ 档案」并集，
+   0 成交但有开团的团长也能进榜；`dm_leader_act_daily` 的 `open_time` 由 `fact_child_open_logs` 补上，
+   `dm_leader_daily` 补上 `top3_acts`。
+5. **当天宽表上线**：新增定时任务 `build_today_marts`（每小时 :20 / :50，紧跟订单同步），
+   看板当天可见；01:05 那次仍只结昨天的终版。
+6. **批量 UPSERT 去重**：同一批里出现重复主键会触发
+   `ON CONFLICT DO UPDATE command cannot affect row a second time`（12-10 10:46 / 11:16 两次失败）。
+   现插入前按主键去重（保留最后一条）。
+
+> 注意：修好分页后**要补历史**，否则旧的缺单会一直留在库里：
+> `python -m dw.ingest --job orders --days 7` → 再 `--job marts --from <起始日>`。
 
 ---
 
