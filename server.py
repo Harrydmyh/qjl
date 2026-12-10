@@ -369,6 +369,75 @@ async def update_config(body: ConfigUpdate):
     return {"ok": True, "token_info": info}
 
 
+# ── 剔除规则（商品名关键词 × 供应商白名单）──
+# 落盘在 data/exclude_rules.json，页面刷新/换浏览器都还在。
+# 规则只由前端用来「默认不勾 + 打标」，不参与服务端开团逻辑：
+# 真正开哪几个由前端提交的 actIds 决定，规则没勾的压根不会传上来。
+EXCLUDE_RULE_FILE = DATA_DIR / "exclude_rules.json"
+
+
+def load_exclude_rules() -> list:
+    try:
+        if EXCLUDE_RULE_FILE.exists():
+            raw = json.loads(EXCLUDE_RULE_FILE.read_text(encoding="utf-8"))
+            rules = raw.get("rules", []) if isinstance(raw, dict) else raw
+            return rules if isinstance(rules, list) else []
+    except Exception:
+        pass
+    return []
+
+
+def _clean_rule(raw: dict, idx: int) -> Optional[dict]:
+    """洗一条规则：关键词/白名单都去空白、去重、丢空值。关键词全空的规则直接丢。"""
+    def _words(v):
+        out, seen = [], set()
+        for x in (v if isinstance(v, list) else []):
+            s = str(x or "").strip()
+            if s and s.lower() not in seen:
+                seen.add(s.lower())
+                out.append(s)
+        return out
+
+    kws = _words(raw.get("kws"))
+    if not kws:
+        return None
+    return {
+        "id": str(raw.get("id") or f"r{idx + 1}"),
+        "kws": kws[:50],
+        "keepGh": _words(raw.get("keepGh"))[:50],
+        "on": raw.get("on", True) is not False,
+        "note": str(raw.get("note") or "").strip()[:80],
+    }
+
+
+@app.get("/api/exclude-rules")
+async def get_exclude_rules():
+    return {"rules": load_exclude_rules()}
+
+
+@app.post("/api/exclude-rules")
+async def save_exclude_rules(request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="body 不是合法 JSON")
+    raw_rules = body.get("rules") if isinstance(body, dict) else None
+    if not isinstance(raw_rules, list):
+        raise HTTPException(status_code=400, detail="需要 {\"rules\": [...]}")
+    rules = []
+    for i, rr in enumerate(raw_rules):
+        if not isinstance(rr, dict):
+            continue
+        cleaned = _clean_rule(rr, i)
+        if cleaned:
+            rules.append(cleaned)
+    payload = {"rules": rules, "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
+    tmp = EXCLUDE_RULE_FILE.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(EXCLUDE_RULE_FILE)   # 原子替换，避免写一半被读到
+    return {"ok": True, "rules": rules}
+
+
 class FetchParams(BaseModel):
     category_ids: list[int] = []
     upstream_types: list[int] = [2, 3]
