@@ -528,6 +528,21 @@ function apiUrl(path) {
   return path + sep + 'k=' + encodeURIComponent(ACCESS_KEY);
 }
 
+// 后端一旦 500，返回的是纯文本（"Internal Server Error"），直接 resp.json() 会抛出
+// 一句看不懂的 Unexpected token 'I'。这里统一转成能看懂的中文提示。
+async function readJson(resp) {
+  const text = await resp.text();
+  try {
+    return JSON.parse(text);
+  } catch (_) {
+    const brief = text.trim().slice(0, 120).replace(/\s+/g, ' ') || '（空响应）';
+    const why = resp.status >= 500
+      ? '服务端内部错误（后端进程异常或读不到配置文件，请查服务日志）'
+      : '服务端返回的不是 JSON';
+    throw new Error(`${why} · HTTP ${resp.status} · ${brief}`);
+  }
+}
+
 function toast(msg) {
   const el = document.getElementById('toast');
   el.textContent = msg;
@@ -571,7 +586,7 @@ async function loadDashboard() {
 
   try {
     const resp = await fetch(apiUrl('/api/analytics/dashboard?' + qs.toString()));
-    const data = await resp.json();
+    const data = await readJson(resp);
     if (!data.ok) {
       document.getElementById('errMsg').textContent = data.msg || '查询失败';
       document.getElementById('errBox').classList.add('error');
@@ -919,7 +934,7 @@ async function openSupplierDetail(ghId, ghName) {
   });
   try {
     const resp = await fetch(apiUrl('/api/analytics/supplier-detail?' + qs.toString()));
-    const d = await resp.json();
+    const d = await readJson(resp);
     if (!d.ok) {
       document.getElementById('supModalBody').innerHTML = `<span style="color:var(--red)">${esc(d.msg || '查询失败')}</span>`;
       return;
@@ -1207,7 +1222,7 @@ async function loadProfit() {
   status.textContent = '加载中…';
   try {
     const resp = await fetch(apiUrl('/api/open-profit?days=' + profitDays));
-    const d = await resp.json();
+    const d = await readJson(resp);
     if (!d.ok) {
       status.textContent = d.msg || '加载失败';
       return;
@@ -1232,7 +1247,7 @@ function scheduleProfitPoll() {
 
 async function pollProfit() {
   try {
-    const d = await (await fetch(apiUrl('/api/open-profit/status'))).json();
+    const d = await readJson(await fetch(apiUrl('/api/open-profit/status')));
     const st = d.state || {};
     const status = document.getElementById('opStatus');
     if (st.running) {
@@ -1254,7 +1269,7 @@ async function refreshProfit() {
   btn.textContent = '刷新中…';
   try {
     const resp = await fetch(apiUrl(`/api/open-profit/refresh?days=${profitDays}`), { method: 'POST' });
-    const d = await resp.json();
+    const d = await readJson(resp);
     if (!d.ok) {
       toast(d.msg || d.detail || '刷新失败');
       btn.disabled = false;
