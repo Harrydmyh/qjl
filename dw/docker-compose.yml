@@ -35,6 +35,7 @@ services:
       LOG_DIR: /app/logs
     volumes:
       - ../logs:/app/logs
+      - ../data:/app/data:ro   # 读网页配置的 token（config.json）
 
   metabase:
     image: metabase/metabase:latest

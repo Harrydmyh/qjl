@@ -20,6 +20,25 @@ def _load_fallback_config() -> dict:
 
 _FALLBACK = _load_fallback_config()
 
+
+def live_credentials() -> dict:
+    """每次取最新凭证：优先 data/config.json（网页「配置」里改 token 会写这里），
+    没有再退回环境变量。按文件 mtime 缓存，改了立即生效，无需重启容器。"""
+    try:
+        m = DEFAULT_CONFIG_PATH.stat().st_mtime
+    except OSError:
+        m = None
+    c = live_credentials.__dict__.setdefault("_c", {"m": object(), "v": {}})
+    if c["m"] != m:
+        c["m"], c["v"] = m, _load_fallback_config()
+    v = c["v"]
+    return {
+        "token": v.get("auth_token") or os.getenv("QJL_TOKEN", ""),
+        "uid": os.getenv("QJL_UID") or str(v.get("uid") or ""),
+        # gh_id/uid 以 .env 为准：config.json 里的 gh_id 随网页切换账号而变，不能让 dw 跟着串号
+        "gh_id": os.getenv("QJL_GH_ID") or v.get("gh_id") or "",
+    }
+
 DATABASE_URL = os.getenv(
     "DATABASE_URL",
     "postgresql://qjl:qjl_secret@127.0.0.1:5432/qjl_dw",

@@ -5,7 +5,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-from .config import QJL_GH_ID, QJL_TOKEN, QJL_UID, get_logger
+from .config import QJL_GH_ID, QJL_TOKEN, QJL_UID, get_logger, live_credentials
 
 BASE_URL = "https://apipro.qunjielong.com"
 log = get_logger("qjl_dw.client")
@@ -16,10 +16,21 @@ class TokenExpiredError(RuntimeError):
 
 
 class QJLClient:
+    # 未显式传入时，每次读最新凭证（网页改 token 后无需重启）
+    @property
+    def token(self):
+        return self._token or live_credentials()["token"] or QJL_TOKEN
+
+    @property
+    def uid(self):
+        return self._uid or live_credentials()["uid"] or QJL_UID
+
+    @property
+    def gh_id(self):
+        return self._gh_id or live_credentials()["gh_id"] or QJL_GH_ID
+
     def __init__(self, token: str | None = None, uid: str | None = None, gh_id: str | None = None):
-        self.token = token or QJL_TOKEN
-        self.uid = uid or QJL_UID
-        self.gh_id = gh_id or QJL_GH_ID
+        self._token, self._uid, self._gh_id = token, uid, gh_id
         self.session = requests.Session()
         # Server deployments normally connect directly; allow explicit QJL_PROXY if needed.
         self.session.trust_env = bool(os.getenv("QJL_USE_ENV_PROXY", ""))
