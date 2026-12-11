@@ -46,6 +46,7 @@
 - **表里的日期是"今天起 7 天"**（旧 next_week_dates 排下周已废弃）。
 - **出表时点铁律（2026-11-21 用户定）**：每周**只在「周五 22:00 ~ 周六 07:00」跑一次，绝不跑第二次**。原因：当天剩余开团位决定排期是否顺延（06:30=61 位、07:30=58 临界、08:00=56 挤掉 1~2 条、10:00=48）；20 小时内重复跑会判"快照太新"→ 回落 7 天前基线，多剔一批。**执行方式**：用户自己在云服务器点「生成」，**只跑那边、窗口内只跑一次**；本机 automation `f63f64d0` 已 PAUSED。
 - 执行：`auto_open_hourly.py` 读 `data/open_plan_tang.json`（weekly800 每次出表自动重写，保留 opened 状态）；7-22 点、每波≤4 条、条间随机 20-50s；`data/open_plan_STOP` 停；token 过期自停。对应 automation FREQ=HOURLY —— **rrule 的 BYHOUR 只能单值**，只能整点跑 + 脚本内判窗口。
+- **广场窗口可选 + 底池（2026-12-11）**：`--lookback N`（默认 90；0=不扫广场只吃池），auto 页面有下拉。`data/weekly800_base_pool.json` 存「已确认≥800且当时在售」的团（只增不删），不靠广场重新发现；`fetch_details` 对底池里 14 天内查过的直接免查（单量只涨不跌）。窗口放大才强制补扫（`weekly800_pool_win.json` 记 days，取 max）。
 
 ## token
 - JWT HS512 能读能验、签不出续不了；payload 只有 `uid`+`exp`。微信登录不能脚本化（一次性 code）→ 上限是 mitmproxy 捞 token 写回配置。

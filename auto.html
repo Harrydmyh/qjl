@@ -65,6 +65,9 @@
   button:disabled { opacity: .45; cursor: not-allowed; }
   .btn-link { font-size: 12.5px; color: var(--dim); padding: 5px 8px; border: none; background: transparent; }
   .btn-link:hover { color: var(--ink); background: transparent; }
+  .mini-select { font-size: 12px; padding: 5px 7px; border-radius: 6px; border: 1px solid var(--green-border);
+    background: #fff; color: var(--ink); font-family: inherit; cursor: pointer; }
+  .pool-hint { font-size: 11px; color: var(--dim); white-space: nowrap; }
 
   /* Compact Hero / Next schedule strip */
   .hero-strip {
@@ -285,6 +288,14 @@
         <span class="card-sub" id="planMeta"></span>
       </div>
       <div class="actions">
+        <span class="pool-hint" id="basePoolHint" title="底池 = 已确认 800 单以上、当时在售的团。单量只涨不跌，所以不用每次重新扫广场，只要定期复核还在不在卖。"></span>
+        <select id="lookbackSel" class="mini-select"
+                title="广场往前扫多久。底池里的老团不受此项影响 —— 选「只吃底池」也能出表，只是看不到新开的活动。">
+          <option value="90" selected>扫近 3 个月</option>
+          <option value="60">扫近 2 个月</option>
+          <option value="180">扫近 6 个月</option>
+          <option value="0">不扫广场（只吃底池）</option>
+        </select>
         <button id="btnGenerate" class="secondary" style="font-size: 12px; padding: 4px 10px;">
           ⚡ 重新生成周报与清单
         </button>
@@ -801,10 +812,11 @@ async function startGenerate(){
   if ($('btnGenerate').disabled) return;
   try {
     const force = Date.now() < genForceUntil;
+    const lookback = Number($('lookbackSel').value);
     const r = await api('/api/auto/generate', {
       method:'POST',
       headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({force})
+      body: JSON.stringify({force, lookback})
     });
     if (!r.ok) {
       if (r.need_confirm) {
@@ -874,6 +886,19 @@ $('btnSave').onclick = async () => {
     msg.className = 'msg err'; msg.textContent = e.message;
   }
 };
+
+// ── 底池提示：已确认 800 单以上的老团有多少 ──
+async function loadBasePool(){
+  try {
+    const r = await api('/api/auto/base-pool');
+    const el = $('basePoolHint');
+    if (!r || !r.count) { el.textContent = '底池空'; return; }
+    el.textContent = `底池 ${r.count} 条`;
+    el.title = `已确认 ≥${r.min} 单且在售的老团 ${r.count} 条，最后更新 ${r.updated || '—'}。`
+             + `这些团不靠广场重新发现，每 ${r.recheck_days} 天复核一次是否还在卖。`;
+  } catch(e) {}
+}
+loadBasePool();
 
 refresh();
 loadReports();

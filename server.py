@@ -23,10 +23,25 @@ import analytics_service
 import core
 import open_profit
 import welcome_sender
+try:
+    from weekly800 import BASE_RECHECK_DAYS as _BASE_RECHECK_DAYS
+except Exception:      # 出表脚本缺依赖时别把服务挡在启动前
+    _BASE_RECHECK_DAYS = 14
 
 DATA_DIR = Path(__file__).parent / "data"
+
+
 # 已存在就别调 mkdir：某些沙箱/包装环境（如 WorkBuddy 的 sitecustomize shim）
-# 会拦截 mkdir 且不认 exist_ok=True，直接抛 FileExistsError 把服务挡在启动前。
+# 会拦截 mkdir 且不认 exist_ok=True，直接抛 FileExistsError 把请求打成 500。
+def _ensure_dir(p):
+    try:
+        if not Path(p).is_dir():
+            Path(p).mkdir()
+    except FileExistsError:
+        pass
+    return Path(p)
+
+
 if not DATA_DIR.is_dir():
     DATA_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -931,7 +946,7 @@ def _read_gen_last():
 
 def _write_gen_last(extra=None):
     try:
-        GEN_LAST_FILE.parent.mkdir(exist_ok=True)
+        _ensure_dir(GEN_LAST_FILE.parent)
         blob = {"finished_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
         if extra:
             blob.update(extra)
@@ -959,9 +974,17 @@ def _last_gen_gap_hours():
         return None, None
 
 
-def _run_weekly_gen(offline: bool = False, min_orders: int = 800):
+def _lookback_label(days: int) -> str:
+    if days <= 0:
+        return "不扫广场（只用底池 + 历史池）"
+    return f"近 {days / 30:.0f} 个月广场"
+
+
+def _run_weekly_gen(offline: bool = False, min_orders: int = 800, lookback: int = 90):
     global _gen_state
     cmd = [sys.executable, "-u", str(Path(__file__).parent / "weekly800.py"), "--min", str(min_orders)]
+    if lookback is not None and lookback >= 0:
+        cmd += ["--lookback", str(lookback)]
     if offline:
         cmd.append("--offline")
     try:
@@ -1004,6 +1027,7 @@ def _run_weekly_gen(offline: bool = False, min_orders: int = 800):
 class GenReq(BaseModel):
     offline: bool = False
     min_orders: int = 800
+    lookback: int = 90       # 广场回看天数；0 = 不扫广场，只吃底池
     force: bool = False       # 确认过了要重跑（页面第二次点击会带 true）
 
 
@@ -1030,9 +1054,9 @@ async def auto_generate(req: GenReq = GenReq()):
             "finished_at": None,
             "progress": "正在启动 weekly800.py 扫描周报并生成开团清单...",
             "error": None,
-            "logs": [{"t": datetime.now().strftime("%H:%M:%S"), "text": f"开始执行 weekly800.py (门槛≥{req.min_orders}单)..."}],
+            "logs": [{"t": datetime.now().strftime("%H:%M:%S"), "text": f"开始执行 weekly800.py (门槛≥{req.min_orders}单，{_lookback_label(req.lookback)})..."}],
         }
-    threading.Thread(target=_run_weekly_gen, args=(req.offline, req.min_orders), daemon=True).start()
+    threading.Thread(target=_run_weekly_gen, args=(req.offline, req.min_orders, req.lookback), daemon=True).start()
     return {"ok": True, "msg": "已开始在后台生成周报与开团计划"}
 
 
@@ -1042,10 +1066,28 @@ async def auto_generate_status():
         return dict(_gen_state)
 
 
+@app.get("/api/auto/base-pool")
+async def auto_base_pool():
+    """底池概况：已确认 ≥ 门槛且在售、不必每次重查的老团。"""
+    p = Path(__file__).parent / "data" / "weekly800_base_pool.json"
+    try:
+        blob = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return {"ok": False, "count": 0, "min": 800, "updated": None,
+                "recheck_days": _BASE_RECHECK_DAYS}
+    ids = blob.get("ids") or {}
+    return {
+        "ok": True,
+        "count": len(ids),
+        "min": blob.get("min") or 800,
+        "updated": blob.get("updated"),
+        "recheck_days": _BASE_RECHECK_DAYS,
+    }
+
+
 @app.get("/api/auto/reports")
 async def auto_reports():
-    reports_dir = Path(__file__).parent / "周报"
-    reports_dir.mkdir(exist_ok=True)
+    reports_dir = _ensure_dir(Path(__file__).parent / "周报")
     files = []
     for f in reports_dir.glob("*.xlsx"):
         if f.name.startswith("~$"):

@@ -34,6 +34,8 @@ OUT_DIR = os.path.join(ROOT, "周报")
 MIN_ORDERS = 800
 SNAP_PREFIX = "weekly800_snap_"
 RECHECK_DAYS = 30          # 低销老团最迟这么久必须复核一次，避免悄悄涨到 800 的团永远漏掉
+POOL_LOOKBACK_DAYS = 90    # 广场回看窗口的默认值（--lookback 可改；池里已有的 actId 照旧继承）
+BASE_RECHECK_DAYS = 14     # 底池（已确认 ≥ 门槛）多久复核一次在售状态 —— 累计单量不会跌，只有下架会变
 
 # ---------------------------------------------------------------- 账号类型
 GH_TYPE_LABEL = {10: "品牌号(自营)", 20: "选品团长", 105: "供货品牌"}
@@ -169,14 +171,34 @@ def fetch_window(session, headers, gh_id, st, en, workers=8):
     return items
 
 
-def scan_pool(cfg, use_cache=True, rescan_all=False):
+def scan_pool(cfg, use_cache=True, rescan_all=False, lookback_days=POOL_LOOKBACK_DAYS):
     path = os.path.join(DATA, "weekly800_pool.json")
+    win_path = os.path.join(DATA, "weekly800_pool_win.json")
+    if lookback_days <= 0:
+        # 不扫广场：只吃已有池（再叠底池 + 历史种子）。老团不会因为「今天没扫」而消失。
+        try:
+            with open(path) as f:
+                d = json.load(f)
+        except Exception:
+            d = []
+        print(f"[pool] 不扫广场（lookback 0），只用已有池 {len(d)} 条")
+        return d
+    # 回看窗口被放大时（比如 60 → 90 天），旧池是按窄窗口扫的，缺的那几个月不会自己长出来。
+    # 所以窗口一放大就不复用 12 小时缓存，强制补扫一次；池里已有的 actId 照旧继承，不清空。
+    # 窗口调小则相反 —— 池已经比需要的大，没必要重扫。
+    try:
+        win_days = int(json.load(open(win_path, encoding="utf-8")).get("days") or 0)
+    except Exception:
+        win_days = 0
+    if use_cache and win_days < lookback_days:
+        print(f"[pool] 回看窗口从 {win_days or '未知'} 天放大到 {lookback_days} 天，本次补扫")
+        use_cache = False
     if use_cache and os.path.exists(path) and not rescan_all:
         age = time.time() - os.path.getmtime(path)
         if age < 12 * 3600:
             with open(path) as f:
                 d = json.load(f)
-            print(f"[pool] 复用缓存 {len(d)} 个 actId（{age/3600:.1f} 小时前）")
+            print(f"[pool] 复用缓存 {len(d)} 个 actId（{age/3600:.1f} 小时前，窗口 ≥{win_days} 天）")
             return d
 
     headers = core.make_headers(cfg)
@@ -199,7 +221,7 @@ def scan_pool(cfg, use_cache=True, rescan_all=False):
     if len(accounts) > 1:
         print(f"[pool] 扫 {len(accounts)} 个号的广场: {', '.join(a[:10] + '…' for a in accounts)}")
 
-    # 增量扫描：若历史池已存在，载入已有 actId，只扫描最近 60 天的新活动
+    # 增量扫描：若历史池已存在，载入已有 actId，只扫描回看窗口内的新活动
     if os.path.exists(path) and not rescan_all:
         try:
             with open(path) as f:
@@ -208,8 +230,8 @@ def scan_pool(cfg, use_cache=True, rescan_all=False):
                 if aid and aid not in seen:
                     seen.add(aid)
                     ordered.append(aid)
-            print(f"[pool] 继承已有池 {len(ordered)} 条，增量扫描近 2 个月广场...")
-            d = (datetime.now() - timedelta(days=60)).replace(day=1)
+            print(f"[pool] 继承已有池 {len(ordered)} 条，增量扫描近 {lookback_days} 天广场...")
+            d = (datetime.now() - timedelta(days=lookback_days)).replace(day=1)
         except Exception:
             d = datetime(2019, 1, 1)
     else:
@@ -240,8 +262,67 @@ def scan_pool(cfg, use_cache=True, rescan_all=False):
             cur = nxt
     with open(path, "w") as f:
         json.dump(ordered, f)
+    try:
+        with open(win_path, "w") as f:
+            json.dump({"days": max(win_days, lookback_days)}, f)
+    except Exception:
+        pass
     print(f"[pool] 共 {len(ordered)} 个 actId")
     return ordered
+
+
+def load_base_pool():
+    """底池：已确认 ≥ 门槛、且在售的团。
+
+    为什么单独存一份：广场 feed 的时间窗会漏人 —— 长期挂着的老团、或窗口外的团，
+    扫一遍就找不到了。而这类团的累计单量只会往上走：今天 800 单，几个月后还是 800 单，
+    没有「掉回门槛以下」这回事。底池保证它们永远留在候选里，
+    代价只是每 BASE_RECHECK_DAYS 复核一次「还在不在卖」（下架 / 暂停会变）。
+    """
+    path = os.path.join(DATA, "weekly800_base_pool.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            blob = json.load(f)
+        return {str(k) for k in (blob.get("ids") or {})}, blob
+    except Exception:
+        return set(), {}
+
+
+def save_base_pool(rows, min_orders):
+    """本期确认「≥ 门槛 且 在售」的团写回底池 —— 增量合并，旧条目一条不清。"""
+    path = os.path.join(DATA, "weekly800_base_pool.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            blob = json.load(f)
+    except Exception:
+        blob = {}
+    ids = dict(blob.get("ids") or {})
+    before = len(ids)
+    now = datetime.now().strftime("%Y-%m-%d")
+    for r in rows:
+        aid = str(r.get("actId") or "")
+        if not aid:
+            continue
+        if (r.get("orders") or 0) < min_orders:
+            continue
+        if r.get("activityStatus") != 10 or r.get("pauseSw") != 5:
+            continue
+        ids[aid] = {
+            "orders": r.get("orders") or 0,
+            "actName": (r.get("actName") or "")[:40],
+            "ghName": r.get("ghName") or "",
+            "lastSeen": now,
+        }
+    out = {"updated": now, "min": min_orders, "count": len(ids), "ids": ids}
+    try:
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(out, f, ensure_ascii=False)
+        os.replace(tmp, path)
+    except Exception as e:
+        print(f"[base] 底池写盘失败: {e}")
+    print(f"[base] 底池 {len(ids)} 条（本期确认 {len(ids)-before} 条新入，共 {len(ids)}）")
+    return out
 
 
 def collect_seeds():
@@ -341,13 +422,14 @@ def fetch_one(cfg, session, headers, act_id):
     return None
 
 
-def fetch_details(cfg, act_ids, workers=12, force_all=False):
+def fetch_details(cfg, act_ids, workers=12, force_all=False, base_ids=None, min_orders=MIN_ORDERS):
     """逐条查详情。
     
     智能增量策略：
       1. 当天内重复运行：命中同日缓存，直接秒级复用。
       2. 跨天/跨周运行（增量）：
          - 历史不存在/已下架（None）：判定为失效死团，跳过单查。
+         - 底池团（已确认 ≥ 门槛且当时在售、BASE_RECHECK_DAYS 天内查过）：单量只涨不跌，跳过，直接用缓存。
          - 订单 < 400 且创建超过 90 天：历史极低销老团（1.8万+条），不可能突然冲上800单门槛，跳过单查并保留缓存。
          - 订单 >= 400 或创建 90 天内的新团、以及未见过的全新 actId：作为候选与近期活跃团，并发单查，更新最新订单数与在售状态！
       3. 如需强制全量查 23000+ 条，可传入 force_all=True。
@@ -370,6 +452,7 @@ def fetch_details(cfg, act_ids, workers=12, force_all=False):
     todo = []
     skipped_ancient = 0
     skipped_not_found = 0
+    skipped_base = 0
 
     for a in act_ids:
         k = str(a)
@@ -395,6 +478,14 @@ def fetch_details(cfg, act_ids, workers=12, force_all=False):
         checked_ms = item.get("checkedAt") or 0
         checked_age = (now_ms - checked_ms) / (86400 * 1000)
 
+        # 底池（已确认 ≥ 门槛、且当时在售）：累计单量只会往上走，不存在「掉回 800 以下」，
+        # 所以不必每次重查；只要定期确认还在卖（下架/暂停会变）就够了。
+        if (base_ids and k in base_ids and orders >= min_orders
+                and item.get("activityStatus") == 10 and item.get("pauseSw") == 5
+                and checked_age < BASE_RECHECK_DAYS):
+            skipped_base += 1
+            continue
+
         # 90 天以上老团且订单低于 400：极冷死团，不必每周都查。
         # 但「不常查」≠「永不查」—— 30 天必须复核一次，否则悄悄涨到 800 的团永远进不了表。
         if orders < 400 and age_days > 90 and checked_age < RECHECK_DAYS:
@@ -407,7 +498,7 @@ def fetch_details(cfg, act_ids, workers=12, force_all=False):
         print(f"[detail] 命中同日缓存 {len(act_ids)-len(todo)} / 待查 {len(todo)}")
     else:
         print(f"[detail] 智能增量待查 {len(todo)} / 共 {len(act_ids)} "
-              f"(跳过历史低销老团 {skipped_ancient}，跳过失效团 {skipped_not_found})")
+              f"(底池免查 {skipped_base}，跳过历史低销老团 {skipped_ancient}，跳过失效团 {skipped_not_found})")
 
     headers = core.make_headers(cfg)
     done = 0
@@ -1358,6 +1449,8 @@ def main():
     ap.add_argument("--force-all", action="store_true", help="强制全量重新查所有历史活动的详情（耗时较长），默认只增量查在售/潜力/新活动")
     ap.add_argument("--no-season", action="store_true")
     ap.add_argument("--offline", action="store_true", help="只用今天已抓的详情缓存，不联网")
+    ap.add_argument("--lookback", type=int, default=POOL_LOOKBACK_DAYS,
+                    help=f"广场回看天数，默认 {POOL_LOOKBACK_DAYS}；0 = 不扫广场，只吃底池+历史池")
     args = ap.parse_args()
 
     t0 = time.time()
@@ -1365,7 +1458,22 @@ def main():
     cfg = json.load(open(os.path.join(DATA, "config.json")))
     os.makedirs(OUT_DIR, exist_ok=True)
 
-    pool = scan_pool(cfg, use_cache=not args.rescan, rescan_all=args.rescan)
+    pool = scan_pool(cfg, use_cache=not args.rescan, rescan_all=args.rescan,
+                     lookback_days=args.lookback)
+
+    # 底池先行：已确认 ≥ 门槛的老团不需要靠广场重新发现
+    base_ids, base_blob = load_base_pool()
+    if base_ids:
+        seen0 = {str(a) for a in pool}
+        lost = sorted((int(a) for a in base_ids if a not in seen0))
+        if lost:
+            print(f"[base] 底池补 {len(lost)} 条（广场没扫到的 {args.min}+ 老团，"
+                  f"底池共 {len(base_ids)} 条 / {base_blob.get('updated') or '?'} 建立）")
+            pool = list(pool) + lost
+        else:
+            print(f"[base] 底池 {len(base_ids)} 条已全在池里")
+    else:
+        print("[base] 还没有底池，本期跑完会自动建立")
 
     # 广场扫描会漏「长期挂着的老团」，把历史已知 actId 全部并进来兜底
     seeds = collect_seeds()
@@ -1377,7 +1485,8 @@ def main():
     else:
         print("[seed] 历史池无新增")
 
-    cache = fetch_details(cfg, [] if args.offline else pool, force_all=args.force_all)
+    cache = fetch_details(cfg, [] if args.offline else pool, force_all=args.force_all,
+                          base_ids=base_ids, min_orders=args.min)
     print(f"[detail] 拿到 {len(cache)} 条详情，用时 {time.time()-t0:.0f}s")
 
     rows = []
@@ -1431,6 +1540,9 @@ def main():
     bs = [r for r in rows if r["activityType"] in (150, 160, 210)]
     other = [r for r in rows if r not in fu and r not in bs]
     print(f"[split] 跟团 {len(fu)} / 帮卖 {len(bs)} / 其它 {len(other)}")
+
+    # 入表即记住：这些团 ≥ 门槛且在售，下次不必靠广场重新发现
+    save_base_pool(rows, args.min)
 
     # 四分类（食品/日用/服饰美妆/杂货）—— 每天要混着来，先给每条打上类
     names = [r["goodsName"] or r["actName"][:40] for r in fu + bs]
