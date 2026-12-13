@@ -133,8 +133,28 @@ def sync_orders_and_after_sales(days: int = 2, max_as_pages: int = 20) -> tuple[
             sup = o.get("superiorGhHomeInfo") or {}
             root = o.get("rootCertificateDataListDTO") or {}
             items = o.get("orderCertificateOfItemDTOS") or [{}]
+            pay_total = int(o.get("payAmount") or 0)
+            order_refund = int(o.get("refundAmount") or 0)
+            n_items = len(items)
+            # 行级实付：整单 payAmount 会被复制到每一行，直接 SUM 会重复累加。
+            # 这里按「单价×件数」权重分摊整单实付，合计精确等于整单实付（含运费）。
+            weights = [int(it.get("price") or 0) * int(it.get("buyCount") or 0) for it in items]
+            wsum = sum(weights)
+            if wsum > 0:
+                shares = [round(pay_total * w / wsum) for w in weights]
+                k = weights.index(max(weights))
+            else:
+                shares = [round(pay_total / n_items)] * n_items
+                k = 0
+            if shares:
+                shares[k] += pay_total - sum(shares)  # 四舍五入差额补到权重最大的一行
             for idx, it in enumerate(items):
                 item_no = str(it.get("orderItemNo") or f"idx_{idx}")
+                # 行级退款优先用平台返回的行级值；缺失时把整单退款按行数平分，
+                # 不能整单复制（多行订单会重复）。
+                row_refund = it.get("refundAmount")
+                if row_refund is None:
+                    row_refund = int(order_refund / n_items)
                 order_rows.append((
                     str(o.get("orderNo")), item_no, dt, o.get("createTime"), odate,
                     o.get("tradeStatus"), o.get("orderRefundStatus"), o.get("logisticsStatus"),
@@ -145,8 +165,8 @@ def sync_orders_and_after_sales(days: int = 2, max_as_pages: int = 20) -> tuple[
                     sup.get("ghName") or "", root.get("ghId") or "", root.get("ghName") or "",
                     it.get("actGoodsId"), it.get("goodsName") or "", it.get("oriGoodsName") or "", it.get("goodsUnit") or "",
                     int(it.get("buyCount") or 0), int(it.get("price") or 0),
-                    int(o.get("payAmount") or 0), int(it.get("refundNum") or 0),
-                    int(it.get("refundAmount") or o.get("refundAmount") or 0),
+                    pay_total, int(shares[idx]), int(it.get("refundNum") or 0),
+                    int(row_refund or 0), order_refund,
                     int(it.get("userGoodsAgainNum") or 0), bool(it.get("asOrderFlag")),
                 ))
         if pg % 10 == 0:
@@ -162,15 +182,18 @@ def sync_orders_and_after_sales(days: int = 2, max_as_pages: int = 20) -> tuple[
             act_id, pact_id, activity_name, gh_id, pgh_id, sgh_id,
             superior_gh_name, supplier_gh_id, supplier_name,
             act_goods_id, goods_name, ori_goods_name, goods_unit,
-            buy_count, price_fen, pay_amount_fen, refund_num, refund_amount_fen,
+            buy_count, price_fen, pay_amount_fen, line_amount_fen,
+            refund_num, refund_amount_fen, order_refund_fen,
             user_goods_again_num, as_order_flag, updated_at
         ) VALUES %s
         ON CONFLICT (order_no, order_item_no) DO UPDATE SET
             trade_status = EXCLUDED.trade_status,
             order_refund_status = EXCLUDED.order_refund_status,
             logistics_status = EXCLUDED.logistics_status,
+            line_amount_fen = EXCLUDED.line_amount_fen,
             refund_num = EXCLUDED.refund_num,
             refund_amount_fen = EXCLUDED.refund_amount_fen,
+            order_refund_fen = EXCLUDED.order_refund_fen,
             as_order_flag = EXCLUDED.as_order_flag,
             updated_at = NOW()
         """,
@@ -466,7 +489,7 @@ def build_daily_marts(stat_date: datetime.date | None = None) -> tuple[int, str]
                         COALESCE(NULLIF(pact_id, 0), act_id) AS act_id,
                         COUNT(DISTINCT uid) AS buyer_count,
                         COUNT(DISTINCT order_no) AS order_count,
-                        ROUND(SUM(pay_amount_fen) / 100.0, 2) AS gmv_yuan,
+                        ROUND(SUM(line_amount_fen) / 100.0, 2) AS gmv_yuan,
                         ROUND(SUM(refund_amount_fen) / 100.0, 2) AS refund_yuan,
                         COUNT(DISTINCT CASE WHEN user_goods_again_num > 0 THEN uid END) AS repeat_buyers,
                         MAX(activity_name) AS activity_name,
@@ -505,10 +528,10 @@ def build_daily_marts(stat_date: datetime.date | None = None) -> tuple[int, str]
                         SELECT
                             COALESCE(NULLIF(pact_id, 0), act_id) AS act_id,
                             superior_gh_name,
-                            SUM(pay_amount_fen) AS gmv_fen,
+                            SUM(line_amount_fen) AS gmv_fen,
                             ROW_NUMBER() OVER (
                                 PARTITION BY COALESCE(NULLIF(pact_id, 0), act_id)
-                                ORDER BY SUM(pay_amount_fen) DESC
+                                ORDER BY SUM(line_amount_fen) DESC
                             ) AS rn
                         FROM fact_orders
                         WHERE order_date = %s
@@ -580,7 +603,7 @@ def build_daily_marts(stat_date: datetime.date | None = None) -> tuple[int, str]
                         COUNT(DISTINCT order_no) AS order_count,
                         COUNT(DISTINCT uid) AS buyer_count,
                         COUNT(DISTINCT CASE WHEN user_goods_again_num > 0 THEN uid END) AS repeat_buyer_count,
-                        SUM(pay_amount_fen) AS gmv_fen,
+                        SUM(line_amount_fen) AS gmv_fen,
                         SUM(refund_amount_fen) AS refund_fen
                     FROM fact_orders
                     WHERE order_date = %s AND act_goods_id IS NOT NULL
@@ -662,9 +685,9 @@ def build_daily_marts(stat_date: datetime.date | None = None) -> tuple[int, str]
                         MAX(activity_name) AS activity_name,
                         COUNT(DISTINCT uid) AS buyer_count,
                         COUNT(DISTINCT order_no) AS order_count,
-                        ROUND(SUM(pay_amount_fen) / 100.0, 2) AS gmv_yuan,
+                        ROUND(SUM(line_amount_fen) / 100.0, 2) AS gmv_yuan,
                         CASE WHEN COUNT(DISTINCT order_no) > 0
-                             THEN ROUND((SUM(pay_amount_fen) / 100.0) / COUNT(DISTINCT order_no), 2) ELSE 0 END AS avg_order_yuan,
+                             THEN ROUND((SUM(line_amount_fen) / 100.0) / COUNT(DISTINCT order_no), 2) ELSE 0 END AS avg_order_yuan,
                         ROUND(SUM(refund_amount_fen) / 100.0, 2) AS refund_yuan
                     FROM fact_orders
                     WHERE order_date = %s AND pgh_id <> ''
@@ -720,8 +743,8 @@ def build_daily_marts(stat_date: datetime.date | None = None) -> tuple[int, str]
                         COUNT(DISTINCT act_id) AS paid_act_count,
                         COUNT(DISTINCT order_no) AS order_count,
                         COUNT(DISTINCT uid) AS buyer_count,
-                        ROUND(SUM(pay_amount_fen) / 100.0, 2) AS gmv_yuan,
-                        ROUND(SUM(pay_amount_fen - refund_amount_fen) / 100.0, 2) AS net_gmv_yuan
+                        ROUND(SUM(line_amount_fen) / 100.0, 2) AS gmv_yuan,
+                        ROUND(SUM(line_amount_fen - refund_amount_fen) / 100.0, 2) AS net_gmv_yuan
                     FROM fact_orders
                     WHERE order_date = %s AND pgh_id <> ''
                     GROUP BY 1
@@ -732,8 +755,8 @@ def build_daily_marts(stat_date: datetime.date | None = None) -> tuple[int, str]
                         SELECT
                             pgh_id AS leader_gh_id,
                             activity_name,
-                            SUM(pay_amount_fen) AS gmv_fen,
-                            ROW_NUMBER() OVER (PARTITION BY pgh_id ORDER BY SUM(pay_amount_fen) DESC) AS rn
+                            SUM(line_amount_fen) AS gmv_fen,
+                            ROW_NUMBER() OVER (PARTITION BY pgh_id ORDER BY SUM(line_amount_fen) DESC) AS rn
                         FROM fact_orders
                         WHERE order_date = %s AND pgh_id <> '' AND COALESCE(activity_name, '') <> ''
                         GROUP BY 1, 2
@@ -835,12 +858,12 @@ def run_alerts() -> tuple[int, str]:
             cur.execute(
                 """
                 SELECT activity_name, COUNT(DISTINCT order_no) AS orders,
-                       ROUND(SUM(refund_amount_fen)::numeric / NULLIF(SUM(pay_amount_fen), 0) * 100, 1) AS ref_pct
+                       ROUND(SUM(refund_amount_fen)::numeric / NULLIF(SUM(line_amount_fen), 0) * 100, 1) AS ref_pct
                 FROM fact_orders
                 WHERE order_date >= CURRENT_DATE - 3
                 GROUP BY activity_name
                 HAVING COUNT(DISTINCT order_no) >= 10
-                   AND SUM(refund_amount_fen)::numeric / NULLIF(SUM(pay_amount_fen), 0) >= 0.08
+                   AND SUM(refund_amount_fen)::numeric / NULLIF(SUM(line_amount_fen), 0) >= 0.08
                 ORDER BY ref_pct DESC LIMIT 5
                 """
             )

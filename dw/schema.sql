@@ -45,8 +45,13 @@ CREATE TABLE IF NOT EXISTS fact_orders (
     buy_count           INTEGER DEFAULT 0,
     price_fen           BIGINT DEFAULT 0,
     pay_amount_fen      BIGINT DEFAULT 0,
+    -- 行级实付金额：pay_amount_fen 是整单金额，一单多行时每行都复制一份，
+    -- 直接 SUM 会把整单金额重复累加（实测 37.6 万 vs 真实 27.9 万）。
+    -- line_amount_fen 按「行单价×件数」权重把整单实付分摊到每一行，合计精确等于整单实付（含运费）。
+    line_amount_fen     BIGINT DEFAULT 0,
     refund_num          INTEGER DEFAULT 0,
     refund_amount_fen   BIGINT DEFAULT 0,
+    order_refund_fen    BIGINT DEFAULT 0,
     user_goods_again_num INTEGER DEFAULT 0,
     as_order_flag       BOOLEAN DEFAULT FALSE,
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
