@@ -162,6 +162,69 @@ CREATE TABLE IF NOT EXISTS fact_child_open_logs (
 );
 CREATE INDEX IF NOT EXISTS idx_child_open_date ON fact_child_open_logs (open_date, leader_gh_id);
 
+-- 7. 活动利润表（每场团一行；按 snapshot_date 保留每日快照）
+--    回答「这个团值不值得开」（keep_rate）与「上下游佣金比例对不对」（in_rate/out_rate）。
+--    成交/退款是**活动全期**口径（order_stats），不是当天。
+CREATE TABLE IF NOT EXISTS fact_act_profit (
+    act_id             BIGINT NOT NULL,
+    snapshot_date      DATE NOT NULL,
+    pact_id            BIGINT,
+    act_name           TEXT,
+    owner_gh_id        VARCHAR(64),
+    owner_name         VARCHAR(255),
+    supplier_name      VARCHAR(255),
+    activity_type      INTEGER,
+    gmv_fen            BIGINT DEFAULT 0,
+    refund_fen         BIGINT DEFAULT 0,
+    net_fen            BIGINT DEFAULT 0,
+    order_count        INTEGER DEFAULT 0,
+    goods_count        INTEGER DEFAULT 0,
+    commission_in_fen  BIGINT DEFAULT 0,
+    commission_out_fen BIGINT DEFAULT 0,
+    income_fen         BIGINT DEFAULT 0,
+    in_rate            NUMERIC(8,4) DEFAULT 0,
+    out_rate           NUMERIC(8,4) DEFAULT 0,
+    keep_rate          NUMERIC(8,4) DEFAULT 0,
+    keep_rate_net      NUMERIC(8,4) DEFAULT 0,
+    first_order_date   DATE,
+    last_order_date    DATE,
+    updated_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (act_id, snapshot_date)
+);
+CREATE INDEX IF NOT EXISTS idx_act_profit_snap ON fact_act_profit (snapshot_date, keep_rate_net DESC);
+CREATE INDEX IF NOT EXISTS idx_act_profit_pact ON fact_act_profit (pact_id);
+
+-- 8. 活动佣金明细表（活动 × 佣金类型 × 方向）
+--    psType 不是唯一键（200020 同时是商品差价/自卖商品差价），必须连 ps_type_str 一起看。
+CREATE TABLE IF NOT EXISTS fact_act_commission (
+    act_id         BIGINT NOT NULL,
+    snapshot_date  DATE NOT NULL,
+    direction      VARCHAR(8) NOT NULL,
+    ps_type        INTEGER NOT NULL,
+    ps_type_str    VARCHAR(64) NOT NULL DEFAULT '',
+    amount_fen     BIGINT DEFAULT 0,
+    ori_amount_fen BIGINT DEFAULT 0,
+    refund_fen     BIGINT DEFAULT 0,
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (act_id, snapshot_date, direction, ps_type, ps_type_str)
+);
+CREATE INDEX IF NOT EXISTS idx_act_comm_snap ON fact_act_commission (snapshot_date, direction, ps_type);
+
+-- 9. 活动商品表（活动 × 规格）
+CREATE TABLE IF NOT EXISTS fact_act_goods (
+    act_id        BIGINT NOT NULL,
+    snapshot_date DATE NOT NULL,
+    goods_id      BIGINT,
+    act_goods_id  BIGINT NOT NULL,
+    goods_name    TEXT,
+    unit          TEXT NOT NULL DEFAULT '',
+    buy_count     INTEGER DEFAULT 0,
+    refund_num    INTEGER DEFAULT 0,
+    updated_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (act_id, snapshot_date, act_goods_id, unit)
+);
+CREATE INDEX IF NOT EXISTS idx_act_goods_goods ON fact_act_goods (snapshot_date, goods_id);
+
 -- ================= 4张成品报表宽表 (DM层) =================
 
 -- 宽表1: 活动经营数据报表

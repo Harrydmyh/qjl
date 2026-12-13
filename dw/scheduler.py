@@ -8,6 +8,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 
 from .config import get_logger
 from .db import init_schema
+from .act_profit import sync_act_profit
 from .ingest import (
     _run_with_audit,
     build_daily_marts,
@@ -84,6 +85,16 @@ def main():
         lambda: _run_with_audit("run_alerts", run_alerts),
         IntervalTrigger(minutes=15),
         id="run_alerts",
+        max_instances=1,
+        coalesce=True,
+    )
+
+    # 6. 活动级利润快照：每天 23:40 全量重算（1358 场约 3.5 分钟，6 并发）。
+    #    避开 :20/:50 的宽表重算和 23:55 的 UV 快照。
+    sched.add_job(
+        lambda: _run_with_audit("sync_act_profit", sync_act_profit, days=0, workers=6),
+        CronTrigger(hour=23, minute=40),
+        id="sync_act_profit",
         max_instances=1,
         coalesce=True,
     )
