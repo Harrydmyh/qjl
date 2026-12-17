@@ -121,7 +121,10 @@ def build_preview(plan, day):
     lines = [f"☀️ 早安～{day} 好物表来了！{len(plan)} 场，从早逛到晚 🛒",
              "点链接直接进团，手慢无👇"]
     for p in plan:
-        if p["goodsName"] in COPY:
+        if p.get("custom_copy"):
+            icon = CAT_EMOJI.get(p.get("cat"), "🛍")
+            txt = p["custom_copy"].strip()
+        elif p["goodsName"] in COPY:
             icon, txt = COPY[p["goodsName"]]
         else:
             icon = CAT_EMOJI.get(p.get("cat"), "🛍")
@@ -157,6 +160,17 @@ def build_md(plan, day, path):
     return path
 
 
+def export_plan(plan, day):
+    tag = day.replace("-", "")
+    os.makedirs(OUT, exist_ok=True)
+    x = build_xlsx(plan, os.path.join(OUT, f"群推广明细_{tag}.xlsx"))
+    m = build_md(plan, day, os.path.join(OUT, f"群推广计划_{tag}.md"))
+    t = os.path.join(OUT, f"群推广预告_{tag}.txt")
+    preview = build_preview(plan, day)
+    open(t, "w", encoding="utf-8").write(preview)
+    return {"xlsx": x, "md": m, "txt": t, "preview": preview}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--plan", default="")
@@ -168,14 +182,9 @@ def main():
         pj = os.path.join(DATA, f"promo_plan_{day}.json")
     d = json.load(open(pj, encoding="utf-8"))
     plan, day = d["items"], d["date"]
-    tag = day.replace("-", "")
-    os.makedirs(OUT, exist_ok=True)
-    x = build_xlsx(plan, os.path.join(OUT, f"群推广明细_{tag}.xlsx"))
-    m = build_md(plan, day, os.path.join(OUT, f"群推广计划_{tag}.md"))
-    t = os.path.join(OUT, f"群推广预告_{tag}.txt")
-    open(t, "w", encoding="utf-8").write(build_preview(plan, day))
-    print("→", x, "\n→", m, "\n→", t, flush=True)
-    print("\n" + build_preview(plan, day))
+    res = export_plan(plan, day)
+    print("→", res["xlsx"], "\n→", res["md"], "\n→", res["txt"], flush=True)
+    print("\n" + res["preview"])
 
 
 if __name__ == "__main__":

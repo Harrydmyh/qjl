@@ -196,6 +196,14 @@
   /* Hidden hook elements for script compatibility */
   .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); border: 0; }
 
+  /* Tabs */
+  .tab-bar { display: flex; gap: 6px; margin-bottom: 12px; border-bottom: 1px solid var(--line); padding-bottom: 8px; flex-wrap: wrap; }
+  .tab-btn { border: 1px solid var(--line); background: #fff; color: var(--dim); padding: 6px 14px; border-radius: 8px; font-size: 13px; font-weight: 500; cursor: pointer; transition: all .15s; }
+  .tab-btn:hover { color: var(--ink); border-color: #cbd5e1; }
+  .tab-btn.active { background: var(--green); color: #fff; border-color: var(--green); }
+  .tab-pane { display: none; }
+  .tab-pane.active { display: block; }
+
   @media(max-width: 720px) {
     .grid { grid-template-columns: 1fr 1fr; }
     .bottom-grid { grid-template-columns: 1fr; }
@@ -237,6 +245,15 @@
     <span id="step1Desc"></span>
     <span id="step2Desc"></span>
   </div>
+
+  <!-- Tab Navigation -->
+  <div class="tab-bar">
+    <button type="button" class="tab-btn active" data-tab="auto">⚡ 自动开团</button>
+    <button type="button" class="tab-btn" data-tab="promo">💬 AI 选品 &amp; 预告</button>
+    <button type="button" class="tab-btn" data-tab="coll">📦 合集定时任务</button>
+  </div>
+
+  <div class="tab-pane active" id="tab-auto">
 
   <!-- Hero Next Schedule Ribbon -->
   <div class="hero-strip">
@@ -315,17 +332,11 @@
     <div id="planBox"><div class="empty">读取排期中…</div></div>
   </div>
 
-  <!-- 群推广预告 -->
-  <div class="card">
-    <div class="card-hdr">
-      <div class="card-title">群推广预告文案 <span class="card-sub" id="promoName"></span></div>
-      <div class="actions"><button id="btnCopyPromo" class="btn-link" style="font-size:12px;">复制文案</button></div>
-    </div>
-    <textarea id="promoText" readonly style="width:100%;min-height:140px;max-height:300px;font-size:12px;line-height:1.6;box-sizing:border-box;" placeholder="暂无预告文案（每晚 23:30 自动生成次日文案）"></textarea>
+  <!-- Reports & Download Section (默认折叠，点击展开) -->
+  <div style="margin:8px 0 12px;">
+    <button type="button" id="btnShowReports" class="btn-link" style="font-size:12px;padding:6px 12px;border:1px dashed var(--line);border-radius:8px;width:100%;text-align:center;">📂 周报表格与下载（点击展开）</button>
   </div>
-
-  <!-- Reports & Download Section (Supports Mobile & PC) -->
-  <div class="card">
+  <div class="card" id="reportsCard" style="display:none;">
     <div class="card-hdr">
       <div class="card-title">
         周报表格与下载
@@ -333,6 +344,7 @@
       </div>
       <div class="actions">
         <button id="btnRefreshReports" class="btn-link" style="font-size: 12px;">刷新列表</button>
+        <button id="btnHideReports" class="btn-link" style="font-size: 12px;">收起</button>
       </div>
     </div>
     <div id="reportsList"><div class="empty">加载表格列表中…</div></div>
@@ -342,25 +354,12 @@
     </div>
   </div>
 
-  <!-- Collection Tasks -->
-  <div class="card">
-    <div class="card-hdr">
-      <div class="card-title">合集定时任务（6 条）</div>
-      <div style="display:flex;align-items:center;gap:8px;">
-        <span class="card-sub" id="collStateText">加载中…</span>
-        <button class="primary" id="btnCollToggle" style="padding:4px 10px;font-size:12px;">切换</button>
-      </div>
-    </div>
-    <div id="collBox"><div class="empty">加载中…</div></div>
-    <div id="collEvBox" style="margin-top:10px;"></div>
-  </div>
-
   <!-- Bottom Section: Account Settings & Live Events -->
   <div class="bottom-grid">
     <!-- Account Settings -->
     <div class="card">
       <div class="card-hdr">
-        <div class="card-title">开团账号</div>
+        <div class="card-title">开团账号 <span class="card-sub">填一次全系统通用</span></div>
         <span class="card-sub" id="acctSrc"></span>
       </div>
       <div class="input-grid">
@@ -397,6 +396,63 @@
       <div id="evBox"><div class="empty">暂无动作记录</div></div>
     </div>
   </div>
+  </div><!-- /#tab-auto -->
+
+  <div class="tab-pane" id="tab-promo">
+  <!-- AI 选品对话（从爆款池筛选） -->
+  <div class="card">
+    <div class="card-hdr">
+      <div class="card-title">AI 选品对话 <span class="card-sub" id="promoPoolInfo">读取候选池中…</span></div>
+      <div class="actions">
+        <button id="btnRebuildPool" class="btn-link" style="font-size:12px;">刷新候选池</button>
+        <button id="btnResetPromoChat" class="btn-link" style="font-size:12px;">清空对话</button>
+      </div>
+    </div>
+    <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px;">
+      <button type="button" class="btn-link promo-chip" data-msg="多加几个冬季羊肉、羊蝎子或火锅相关爆款，替换掉不太应季的" style="font-size:11px;padding:4px 8px;">🍲 多加羊肉/火锅</button>
+      <button type="button" class="btn-link promo-chip" data-msg="优先保留买赠、双12、清仓优惠力度大的款，换掉普通款" style="font-size:11px;padding:4px 8px;">🎁 优先买赠/大促</button>
+      <button type="button" class="btn-link promo-chip" data-msg="把当前选中的这批商品的发群短文案润色得更口语化、有种草感，每条30字以内" style="font-size:11px;padding:4px 8px;">✍️ 润色发群文案</button>
+    </div>
+    <div id="promoChatLog" style="max-height:220px;overflow-y:auto;border:1px solid var(--border,#e5e7eb);border-radius:8px;padding:10px;background:#fafafa;font-size:12px;line-height:1.55;margin-bottom:10px;">
+      <div class="empty">首版已由代码规则免费生成在下方；需要换品或润色时再发消息给 AI</div>
+    </div>
+    <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;">
+      <input id="promoChatInput" type="text" placeholder="输入调整要求，例如：把第15条换掉、加个八马茶礼盒…（不发消息不消耗大模型）" style="flex:1;padding:8px 10px;border:1px solid var(--border,#d1d5db);border-radius:8px;font-size:13px;">
+      <button id="btnSendPromoChat" class="btn-primary" style="padding:8px 14px;font-size:13px;white-space:nowrap;">发送</button>
+    </div>
+    <div id="promoDraftWrap" style="display:none;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin:8px 0 6px;flex-wrap:wrap;gap:8px;">
+        <div style="font-size:12px;font-weight:600;">当前选品草稿（<span id="promoDraftCount">0</span> 条，可微调文案或删除后再定稿）</div>
+        <button id="btnConfirmPromoDraft" class="btn-primary" style="padding:6px 14px;font-size:12px;background:#16a34a;">✅ 确认定稿并生成预告</button>
+      </div>
+      <div id="promoDraftBox" style="max-height:320px;overflow-y:auto;border:1px solid var(--border,#e5e7eb);border-radius:8px;"></div>
+    </div>
+  </div>
+
+  <!-- 群推广预告 -->
+  <div class="card">
+    <div class="card-hdr">
+      <div class="card-title">群推广预告文案 <span class="card-sub" id="promoName"></span></div>
+      <div class="actions"><button id="btnCopyPromo" class="btn-link" style="font-size:12px;">复制文案</button></div>
+    </div>
+    <textarea id="promoText" readonly style="width:100%;min-height:140px;max-height:300px;font-size:12px;line-height:1.6;box-sizing:border-box;" placeholder="暂无预告文案（每晚 23:30 自动生成次日文案）"></textarea>
+  </div>
+  </div><!-- /#tab-promo -->
+
+  <div class="tab-pane" id="tab-coll">
+  <!-- Collection Tasks -->
+  <div class="card">
+    <div class="card-hdr">
+      <div class="card-title">合集定时任务（6 条）</div>
+      <div style="display:flex;align-items:center;gap:8px;">
+        <span class="card-sub" id="collStateText">加载中…</span>
+        <button class="primary" id="btnCollToggle" style="padding:4px 10px;font-size:12px;">切换</button>
+      </div>
+    </div>
+    <div id="collBox"><div class="empty">加载中…</div></div>
+    <div id="collEvBox" style="margin-top:10px;"></div>
+  </div>
+  </div><!-- /#tab-coll -->
 </div>
 
 <script>
@@ -714,8 +770,111 @@ $('btnCollToggle').onclick = async () => {
   } catch(e) { showToast(e.message); }
 };
 
-// ── Reports & Download List ──
+// ── Promo AI Chat & Reports ──
 let reportsExpanded = false;
+let promoDay = '';
+let promoDraftItems = [];
+let promoPoolTimer = null;
+
+function escHtml(s){
+  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function renderPromoChat(messages){
+  const box = $('promoChatLog');
+  if (!messages || !messages.length) {
+    box.innerHTML = '<div class="empty">点击上方「AI 初选 15 条」或在下方输入选品指令开始多轮对话</div>';
+    return;
+  }
+  box.innerHTML = messages.map(m => {
+    if (m.role === 'user') {
+      return `<div style="margin:6px 0;text-align:right;"><span style="display:inline-block;max-width:85%;background:#2563eb;color:#fff;padding:6px 10px;border-radius:10px 10px 2px 10px;text-align:left;">${escHtml(m.content)}</span></div>`;
+    }
+    const jsonHtml = m.raw_json
+      ? `<details style="margin-top:4px;"><summary style="cursor:pointer;color:#6b7280;font-size:11px;">查看本轮 JSON（${(m.raw_json.items || []).length} 条）</summary><pre style="margin:4px 0 0;padding:6px;background:#f3f4f6;border-radius:6px;overflow-x:auto;font-size:11px;max-height:180px;">${escHtml(JSON.stringify(m.raw_json, null, 2))}</pre></details>`
+      : '';
+    return `<div style="margin:6px 0;text-align:left;"><div style="display:inline-block;max-width:92%;background:#fff;border:1px solid #e5e7eb;padding:7px 10px;border-radius:10px 10px 10px 2px;"><div>${escHtml(m.content)}</div>${jsonHtml}</div></div>`;
+  }).join('');
+  box.scrollTop = box.scrollHeight;
+}
+
+function renderPromoDraft(){
+  const wrap = $('promoDraftWrap');
+  const box = $('promoDraftBox');
+  $('promoDraftCount').textContent = promoDraftItems.length;
+  if (!promoDraftItems.length) {
+    wrap.style.display = 'none';
+    box.innerHTML = '';
+    return;
+  }
+  wrap.style.display = 'block';
+  box.innerHTML = promoDraftItems.map((it, idx) => `
+    <div style="display:flex;gap:8px;align-items:center;padding:7px 10px;border-bottom:1px solid #f1f5f9;font-size:12px;">
+      <span style="color:#64748b;min-width:20px;">${idx + 1}</span>
+      <span style="background:#f1f5f9;padding:2px 6px;border-radius:4px;white-space:nowrap;">${escHtml(it.cat_name || '')}·${escHtml(it.subcat || '')}</span>
+      <div style="flex:1;min-width:0;">
+        <div style="font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${escHtml(it.goodsName)}">#${it.id} ${escHtml(it.goodsName)} <span style="color:#ef4444;">¥${it.price}</span> <span style="color:#64748b;font-weight:400;">母${it.mother_orders}/帮${it.mother_help_count}${it.recent_dup ? ' · ⚠️近期已发' : ''}</span></div>
+        <input class="promo-copy-input" data-idx="${idx}" value="${escHtml(it.copy || '')}" style="width:100%;margin-top:3px;padding:3px 6px;border:1px solid #e2e8f0;border-radius:4px;font-size:12px;box-sizing:border-box;">
+      </div>
+      <button type="button" class="btn-link promo-del-btn" data-idx="${idx}" style="font-size:11px;color:#ef4444;">删</button>
+    </div>
+  `).join('');
+  box.querySelectorAll('.promo-copy-input').forEach(inp => {
+    inp.oninput = () => { promoDraftItems[Number(inp.dataset.idx)].copy = inp.value; };
+  });
+  box.querySelectorAll('.promo-del-btn').forEach(btn => {
+    btn.onclick = () => {
+      promoDraftItems.splice(Number(btn.dataset.idx), 1);
+      renderPromoDraft();
+    };
+  });
+}
+
+async function loadPromoPool(){
+  try {
+    const r = await api('/api/promo/pool');
+    promoDay = r.date || '';
+    const job = r.job || {};
+    if (job.running) {
+      $('promoPoolInfo').textContent = `· 正在后台生成 ${job.date} 候选池…`;
+      if (!promoPoolTimer) promoPoolTimer = setInterval(loadPromoPool, 4000);
+    } else {
+      if (promoPoolTimer) { clearInterval(promoPoolTimer); promoPoolTimer = null; }
+      const tag = r.fallback ? '（兜底自当前计划，点右侧刷新可建全量池）' : '';
+      $('promoPoolInfo').textContent = r.count ? `· ${promoDay} · 共 ${r.count} 款${tag}` : '· 暂无候选池，请先刷新';
+    }
+    const sess = r.session || {};
+    renderPromoChat(sess.messages || []);
+    if (sess.draft && sess.draft.items) {
+      promoDraftItems = sess.draft.items;
+      renderPromoDraft();
+    }
+  } catch(e) {
+    $('promoPoolInfo').textContent = '· 读取失败';
+  }
+}
+
+async function sendPromoChat(msgText, reset=false){
+  const msg = (msgText || '').trim();
+  if (!reset && !msg) return;
+  const btn = $('btnSendPromoChat');
+  btn.disabled = true; btn.textContent = '思考中…';
+  try {
+    const r = await api('/api/promo/chat', {
+      method: 'POST',
+      body: JSON.stringify({date: promoDay, message: msg, reset})
+    });
+    if (!reset) $('promoChatInput').value = '';
+    renderPromoChat(r.messages || []);
+    promoDraftItems = r.items || [];
+    renderPromoDraft();
+  } catch(e) {
+    showToast(e.message || 'AI 对话失败');
+  } finally {
+    btn.disabled = false; btn.textContent = '发送';
+  }
+}
+
 async function loadPromo(){
   try {
     const r = await api('/api/auto/promo');
@@ -724,12 +883,68 @@ async function loadPromo(){
   } catch(e) {}
 }
 document.addEventListener('DOMContentLoaded', () => {
+  // Tab 切换
+  document.querySelectorAll('.tab-btn').forEach(btn => {
+    btn.onclick = () => {
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+      document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
+      btn.classList.add('active');
+      const pane = $('tab-' + btn.dataset.tab);
+      if (pane) pane.classList.add('active');
+    };
+  });
+  // 周报表格默认隐藏，点击展开/收起
+  $('btnShowReports').onclick = () => {
+    $('reportsCard').style.display = 'block';
+    $('btnShowReports').style.display = 'none';
+  };
+  $('btnHideReports').onclick = () => {
+    $('reportsCard').style.display = 'none';
+    $('btnShowReports').style.display = 'block';
+  };
+
   $('btnCopyPromo').onclick = async () => {
     const t = $('promoText').value; if (!t) return;
     try { await navigator.clipboard.writeText(t); } catch(e) { $('promoText').select(); document.execCommand('copy'); }
     showToast('已复制');
   };
+  $('btnSendPromoChat').onclick = () => sendPromoChat($('promoChatInput').value);
+  $('promoChatInput').addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); sendPromoChat($('promoChatInput').value); }
+  });
+  document.querySelectorAll('.promo-chip').forEach(ch => {
+    ch.onclick = () => sendPromoChat(ch.dataset.msg);
+  });
+  $('btnResetPromoChat').onclick = () => sendPromoChat('', true);
+  $('btnRebuildPool').onclick = async () => {
+    try {
+      await api('/api/promo/pool/build', {method: 'POST'});
+      showToast('已开始后台构建全量爆款池（约 5 分钟）');
+      loadPromoPool();
+    } catch(e) { showToast(e.message); }
+  };
+  $('btnConfirmPromoDraft').onclick = async () => {
+    if (!promoDraftItems.length) return;
+    const btn = $('btnConfirmPromoDraft');
+    btn.disabled = true; btn.textContent = '生成短链并导出中…';
+    try {
+      const payload = promoDraftItems.map(x => ({id: x.id, copy: x.copy}));
+      const r = await api('/api/promo/confirm', {
+        method: 'POST',
+        body: JSON.stringify({date: promoDay, items: payload})
+      });
+      $('promoName').textContent = r.name ? '· ' + r.name : '';
+      $('promoText').value = r.text || '';
+      showToast('已定稿并生成群推广预告与明细表');
+      loadReports();
+    } catch(e) {
+      showToast(e.message || '定稿失败');
+    } finally {
+      btn.disabled = false; btn.textContent = '✅ 确认定稿并生成预告';
+    }
+  };
   loadPromo();
+  loadPromoPool();
 });
 async function loadReports(){
   try {

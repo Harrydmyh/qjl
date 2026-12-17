@@ -893,6 +893,16 @@ class AutoAccount(BaseModel):
 async def auto_account(body: AutoAccount):
     import auto_runner
     info = auto_runner.save_account(body.model_dump())
+    tok = (body.auth_token or "").strip()
+    if tok:
+        cfg_p = DATA_DIR / "config.json"
+        if cfg_p.exists():
+            try:
+                cfg = json.loads(cfg_p.read_text(encoding="utf-8"))
+                cfg["auth_token"] = tok
+                cfg_p.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+            except Exception:
+                pass
     return {"ok": True, "account": info}
 
 
@@ -1113,6 +1123,309 @@ async def auto_promo():
     f = fs[0]
     return {"ok": True, "name": f.name, "text": f.read_text(encoding="utf-8"),
             "html": f.name.replace("预告", "计划").replace(".txt", ".html")}
+
+
+_promo_pool_job = {"running": False, "date": "", "error": "", "finished_at": ""}
+
+
+def _load_promo_pool_data(day: str = ""):
+    if day:
+        p = DATA_DIR / f"promo_pool_{day}.json"
+        if p.exists():
+            return json.loads(p.read_text(encoding="utf-8"))
+    fs = sorted(DATA_DIR.glob("promo_pool_*.json"), key=lambda f: f.name, reverse=True)
+    if fs:
+        return json.loads(fs[0].read_text(encoding="utf-8"))
+    # 若尚未生成独立候选池，回退读取最新 promo_plan_*.json
+    pfs = sorted(DATA_DIR.glob("promo_plan_*.json"), key=lambda f: f.name, reverse=True)
+    if pfs:
+        d = json.loads(pfs[0].read_text(encoding="utf-8"))
+        items = []
+        for idx, it in enumerate(d.get("items") or [], 1):
+            x = dict(it)
+            x.setdefault("id", idx)
+            x.setdefault("recent_dup", False)
+            items.append(x)
+        return {"date": d.get("date", ""), "generated_at": d.get("generated_at", ""),
+                "count": len(items), "items": items, "fallback": True}
+    return {"date": day, "generated_at": "", "count": 0, "items": []}
+
+
+def _chat_session_path(day: str) -> Path:
+    return DATA_DIR / f"promo_chat_{day}.json"
+
+
+def _load_chat_session(day: str) -> dict:
+    p = _chat_session_path(day)
+    if p.exists():
+        try:
+            return json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return {"date": day, "messages": [], "draft": None}
+
+
+def _save_chat_session(day: str, sess: dict):
+    _chat_session_path(day).write_text(json.dumps(sess, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def _code_initial_draft(pool: dict) -> dict | None:
+    """首次纯代码规则从候选池初选 15 条（0 大模型消耗），后续对话才接入 AI。"""
+    items = pool.get("items") or []
+    if not items:
+        return None
+    import promo_plan as pp
+    fresh = [dict(x) for x in items if not x.get("recent_dup")]
+    if not fresh:
+        fresh = [dict(x) for x in items]
+    tang = [x for x in fresh if x.get("account") == "tang"] or fresh
+    tang2 = [x for x in fresh if x.get("account") == "tang2"]
+    used_subcats = set()
+    pick_t = pp.pick(tang, {1: 5, 2: 3}, used_subcats=used_subcats)
+    taken = {pp.norm(x["goodsName"]) for x in pick_t}
+    pick_t2 = pp.pick(tang2, {5: 2, 3: 5}, exclude=taken, used_subcats=used_subcats) if tang2 else []
+    gap = 2 - len([x for x in pick_t2 if x.get("cat") == 5])
+    if gap > 0:
+        taken |= {pp.norm(x["goodsName"]) for x in pick_t2}
+        pick_t += pp.pick(tang, {5: gap}, exclude=taken, used_subcats=used_subcats)
+    chosen = pp.schedule(pick_t + pick_t2) if (pick_t or pick_t2) else fresh[:15]
+
+    cat_names = {1: "食品", 2: "日用", 3: "服饰", 5: "美妆", 4: "杂货"}
+    draft_items = []
+    for it in chosen:
+        tags = [t for t in (it.get("deal_tags") or []) if t in ("买赠", "加赠", "加送", "加购", "拍发多件", "双12", "直降", "清仓", "秒杀")]
+        pre = f"【{tags[0]}】" if tags and tags[0] not in it.get("goodsName", "") else ""
+        draft_items.append({
+            "id": int(it["id"]),
+            "cat": it.get("cat"),
+            "cat_name": cat_names.get(it.get("cat"), ""),
+            "subcat": it.get("subcat", ""),
+            "goodsName": it.get("goodsName", ""),
+            "price": it.get("price", 0),
+            "mother_orders": it.get("mother_orders", 0),
+            "mother_help_count": it.get("mother_help_count", 0),
+            "ord_y": it.get("ord_y", 0),
+            "mother_gh": it.get("mother_gh", ""),
+            "deal_tags": it.get("deal_tags") or [],
+            "recent_dup": bool(it.get("recent_dup")),
+            "copy": f"{pre}{pp.clean(it.get('goodsName', ''))[:24]} ¥{it.get('price', 0):g}",
+        })
+    return {
+        "reply": "已由代码规则免费初选 15 条（未消耗大模型）。你可以直接点「确认定稿」，或在下方发消息让 AI 换品/润色文案。",
+        "items": draft_items,
+        "source": "code",
+    }
+
+
+@app.get("/api/promo/pool")
+async def api_promo_pool(date: str = ""):
+    pool = _load_promo_pool_data(date.strip())
+    day = pool.get("date") or date.strip()
+    sess = _load_chat_session(day) if day else {"date": "", "messages": [], "draft": None}
+    if day and not sess.get("draft") and pool.get("items"):
+        sess["draft"] = _code_initial_draft(pool)
+    return {
+        "ok": True,
+        "date": day,
+        "generated_at": pool.get("generated_at", ""),
+        "count": pool.get("count", 0),
+        "fallback": bool(pool.get("fallback")),
+        "job": _promo_pool_job,
+        "session": sess,
+    }
+
+
+@app.post("/api/promo/pool/build")
+async def api_promo_pool_build(date: str = ""):
+    if _promo_pool_job["running"]:
+        return {"ok": True, "already_running": True, "job": _promo_pool_job}
+    from datetime import timedelta
+    target_day = date.strip() or (datetime.now().date() + timedelta(days=1)).isoformat()
+    _promo_pool_job.update({"running": True, "date": target_day, "error": "", "finished_at": ""})
+
+    def _run():
+        try:
+            cmd = [sys.executable, str(Path(__file__).parent / "promo_plan.py"), "--date", target_day, "--no-history"]
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+            if r.returncode != 0:
+                _promo_pool_job["error"] = (r.stderr or r.stdout or "执行失败")[-300:]
+        except Exception as e:
+            _promo_pool_job["error"] = str(e)
+        finally:
+            _promo_pool_job["running"] = False
+            _promo_pool_job["finished_at"] = datetime.now().strftime("%H:%M:%S")
+
+    threading.Thread(target=_run, daemon=True).start()
+    return {"ok": True, "job": _promo_pool_job}
+
+
+class PromoChatReq(BaseModel):
+    date: str = ""
+    message: str = ""
+    reset: bool = False
+
+
+def _run_promo_chat_sync(day: str, user_msg: str, reset: bool):
+    import requests as _req
+    import classify_cat as cc
+    import promo_plan as pp
+
+    pool = _load_promo_pool_data(day)
+    day = pool.get("date") or day
+    items = pool.get("items") or []
+    if not items:
+        raise HTTPException(400, "暂无爆款候选池，请先点击「刷新候选池」")
+
+    if reset:
+        sess = {"date": day, "messages": [], "draft": None}
+        _save_chat_session(day, sess)
+        if not user_msg.strip():
+            return {"ok": True, "date": day, "reply": "已清空对话，可以重新开始筛选。", "items": [], "raw_json": None, "messages": []}
+    else:
+        sess = _load_chat_session(day)
+
+    key = cc._key()
+    if not key:
+        raise HTTPException(400, "未配置 deepseek_api_key（见 data/config.json）")
+
+    cat_names = {1: "食品", 2: "日用", 3: "服饰", 5: "美妆", 4: "杂货"}
+    compact_lines = []
+    by_id = {}
+    for it in items[:260]:
+        pid = int(it["id"])
+        by_id[pid] = it
+        tags = ",".join(it.get("deal_tags") or [])
+        dup_s = "近期已发" if it.get("recent_dup") else ""
+        must_s = f"必选:{it['must_pick']}" if it.get("must_pick") else ""
+        flag = "/".join(x for x in (must_s, dup_s, tags) if x)
+        compact_lines.append(
+            f"{pid}|{cat_names.get(it.get('cat'), '')}|{it.get('subcat', '')}|¥{it.get('price', 0)}"
+            f"|母{it.get('mother_orders', 0)}/帮{it.get('mother_help_count', 0)}/昨{it.get('ord_y', 0)}"
+            f"|{it.get('mother_gh', '')[:10]}|{flag}|{it.get('goodsName', '')[:40]}"
+        )
+
+    sys_prompt = (
+        f"你是社群团购选品助手。今天正在为 {day} 挑选每日发群推广商品（默认 15 条：食品5、日用3、服饰5、美妆2，也可按用户要求增减）。\n"
+        "选品原则：\n"
+        "1. 冬季应季与冬至主题（羊肉、羊蝎子、火锅、肥牛、热饮保暖等）及买赠/双12/清仓优惠力度大的优先；\n"
+        "2. 重点参考母团单量与帮卖团长数，不要求昨日一定出单；\n"
+        "3. 同单品品类（第3列）同一天不重复（如不出现两条苹果、两件羽绒/棉服、两套四件套）；\n"
+        "4. 标记「近期已发」的尽量不选（除非用户明确点名要）；标记「必选」的优先入选。\n"
+        "你必须严格返回 JSON 对象，不要包含 Markdown 代码块，格式如下：\n"
+        "{\n"
+        '  "reply": "给运营看的简短说明（说明选品思路或本轮调整了哪几条，2-4句话）",\n'
+        '  "items": [\n'
+        '    {"id": 12, "copy": "30字以内带卖点和到手价的发群短文案"}\n'
+        "  ]\n"
+        "}\n"
+        "注意：items 里的 id 必须严格来自下方候选池第一列，不能编造不存在的 id。\n\n"
+        "【爆款候选池（id|大类|单品|价|母团/帮卖/昨单|供货商|标签|商品名）】\n"
+        + "\n".join(compact_lines)
+    )
+
+    history = list(sess.get("messages") or [])[-12:]
+    api_msgs = [{"role": "system", "content": sys_prompt}]
+    for m in history:
+        api_msgs.append({"role": m["role"], "content": m["raw_content"] if m["role"] == "assistant" and m.get("raw_content") else m["content"]})
+    actual_user_prompt = user_msg.strip()
+    if not history and sess.get("draft") and sess["draft"].get("items"):
+        cur_ids = [f"#{x['id']}:{x.get('goodsName', '')[:18]}" for x in sess["draft"]["items"]]
+        actual_user_prompt = f"当前代码初选的 {len(cur_ids)} 条为：{', '.join(cur_ids)}。\n我的调整要求：{actual_user_prompt}"
+    api_msgs.append({"role": "user", "content": actual_user_prompt})
+
+    s = _req.Session()
+    s.trust_env = False
+    s.proxies.clear()
+    resp = s.post(
+        cc.API,
+        json={
+            "model": cc._model(),
+            "messages": api_msgs,
+            "temperature": 0.2,
+            "response_format": {"type": "json_object"},
+        },
+        headers={"Authorization": f"Bearer {key}"},
+        timeout=60,
+    ).json()
+
+    raw_txt = ((resp.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+    if not raw_txt:
+        raise HTTPException(502, f"大模型返回为空: {resp}")
+    parsed = json.loads(raw_txt)
+    reply = str(parsed.get("reply") or "").strip()
+    raw_items = parsed.get("items") or []
+
+    enriched = []
+    seen_ids = set()
+    for row in raw_items:
+        try:
+            pid = int(row.get("id") if isinstance(row, dict) else row)
+        except Exception:
+            continue
+        if pid in seen_ids or pid not in by_id:
+            continue
+        seen_ids.add(pid)
+        src = by_id[pid]
+        copy_txt = str(row.get("copy") or "").strip() if isinstance(row, dict) else ""
+        enriched.append({
+            "id": pid,
+            "cat": src.get("cat"),
+            "cat_name": cat_names.get(src.get("cat"), ""),
+            "subcat": src.get("subcat", ""),
+            "goodsName": src.get("goodsName", ""),
+            "price": src.get("price", 0),
+            "mother_orders": src.get("mother_orders", 0),
+            "mother_help_count": src.get("mother_help_count", 0),
+            "ord_y": src.get("ord_y", 0),
+            "mother_gh": src.get("mother_gh", ""),
+            "deal_tags": src.get("deal_tags") or [],
+            "recent_dup": bool(src.get("recent_dup")),
+            "copy": copy_txt or pp.clean(src.get("goodsName", ""))[:28],
+        })
+
+    sess["messages"] = history + [
+        {"role": "user", "content": user_msg.strip(), "ts": datetime.now().strftime("%H:%M:%S")},
+        {"role": "assistant", "content": reply, "raw_content": raw_txt, "raw_json": parsed, "ts": datetime.now().strftime("%H:%M:%S")},
+    ]
+    sess["draft"] = {"reply": reply, "items": enriched, "raw_json": parsed}
+    _save_chat_session(day, sess)
+    return {
+        "ok": True,
+        "date": day,
+        "reply": reply,
+        "items": enriched,
+        "raw_json": parsed,
+        "messages": sess["messages"],
+    }
+
+
+@app.post("/api/promo/chat")
+async def api_promo_chat(req: PromoChatReq):
+    return await asyncio.to_thread(_run_promo_chat_sync, req.date.strip(), req.message, req.reset)
+
+
+class PromoConfirmReq(BaseModel):
+    date: str = ""
+    items: list = []
+
+
+@app.post("/api/promo/confirm")
+async def api_promo_confirm(req: PromoConfirmReq):
+    import promo_plan as pp
+    if not req.items:
+        raise HTTPException(400, "请先通过 AI 对话选出至少 1 条商品")
+    pool = _load_promo_pool_data(req.date.strip())
+    day = req.date.strip() or pool.get("date") or ""
+    if not day:
+        raise HTTPException(400, "缺少推广日期")
+    res = await asyncio.to_thread(pp.finalize_from_pool, day, req.items, True)
+    txt_path = Path(res["export"]["txt"])
+    return {
+        "ok": True,
+        "date": day,
+        "name": txt_path.name,
+        "text": res["export"]["preview"],
+    }
 
 
 @app.get("/api/auto/download")

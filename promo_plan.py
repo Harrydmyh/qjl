@@ -959,6 +959,63 @@ def attach_links(h, plan):
     return plan
 
 
+def save_pool(day, prods):
+    """保存当天过闸后的全部爆款候选池到 data/promo_pool_<day>.json，供 AI 多轮对话筛选。"""
+    ranked = sorted(prods, key=lambda p: (0 if p.get("must_pick") else 1, -p["score"]))
+    pool_items = []
+    for idx, p in enumerate(ranked, 1):
+        item = dict(p)
+        item["id"] = idx
+        pool_items.append(item)
+    out = {
+        "date": day,
+        "generated_at": datetime.datetime.now().isoformat(timespec="seconds"),
+        "count": len(pool_items),
+        "items": pool_items,
+    }
+    ppath = os.path.join(DATA, f"promo_pool_{day}.json")
+    json.dump(out, open(ppath, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    log(f"候选池 {len(pool_items)} 条 → {ppath}")
+    return ppath
+
+
+def finalize_from_pool(day, selections, save_hist=True):
+    """根据用户确认的 [{id, copy}, ...] 从候选池定稿、排期、生成短链并导出。"""
+    ppath = os.path.join(DATA, f"promo_pool_{day}.json")
+    if not os.path.exists(ppath):
+        raise FileNotFoundError(f"候选池不存在：{ppath}")
+    pool = json.load(open(ppath, encoding="utf-8")).get("items") or []
+    by_id = {int(x["id"]): x for x in pool if "id" in x}
+
+    picked = []
+    for sel in selections:
+        pid = int(sel["id"] if isinstance(sel, dict) else sel)
+        it = by_id.get(pid)
+        if not it:
+            continue
+        item = dict(it)
+        if isinstance(sel, dict) and (sel.get("copy") or "").strip():
+            item["custom_copy"] = sel["copy"].strip()
+        picked.append(item)
+    if not picked:
+        raise ValueError("未匹配到任何有效候选商品")
+
+    h = load_headers()
+    plan = schedule(picked)
+    plan = attach_links(h, plan)
+
+    out = {"date": day, "generated_at": datetime.datetime.now().isoformat(timespec="seconds"),
+           "items": plan}
+    pj = os.path.join(DATA, f"promo_plan_{day}.json")
+    json.dump(out, open(pj, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    if save_hist:
+        save_history(day, plan)
+
+    import promo_export as pe
+    exp = pe.export_plan(plan, day)
+    return {"plan": out, "export": exp}
+
+
 # ---------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser()
@@ -1026,26 +1083,26 @@ def main():
     for x in tang + tang2:
         x["subcat"] = subcat_map.get(x["goodsName"]) or ""
 
-    # 每天不重样：近 7 天推过的同款/模糊相似/近5天同品类/人工近期已发关键词直接剔除（必选爆款除外）
-    recent_names, recent_series, recent_subcats, manual_kws = load_history(day)
-    if recent_names or recent_subcats or manual_kws:
-        n0 = len(tang) + len(tang2)
-        tang = [x for x in tang if x.get("must_pick") or not _is_recent_dup(x, recent_names, recent_subcats, manual_kws)]
-        tang2 = [x for x in tang2 if x.get("must_pick") or not _is_recent_dup(x, recent_names, recent_subcats, manual_kws)]
-        log(f"去重：近{NAME_COOLDOWN}天已推 {len(recent_names)} 款 / {len(recent_subcats)} 品类 / 手工 {len(manual_kws)} 词，剔除 {n0 - len(tang) - len(tang2)} 条候选")
-    for x in tang + tang2:
-        if not x.get("must_pick") and x.get("series") in recent_series:
-            x["score"] -= 3.0
-
-    def is_beauty(p):
-        n = norm(p["goodsName"])
-        return any(w in n for w in BEAUTY)
-
     for x in tang2:
         # 服饰美妆号也可能卖日用（毛巾/枕巾）：别硬掰成服饰，留原名目自然落选
         x["cat"] = 5 if is_beauty(x) else (3 if x["cat0"] == 3 else x["cat0"])
     for x in tang:                     # 汤团的美妆只在汤团² 不够时补位
         x["cat"] = 5 if (is_beauty(x) and x["cat0"] in (2, 3)) else x["cat0"]
+
+    # 每天不重样：标记近 7 天已推/模糊相似/近5天同品类/人工近期已发，保存完整候选池
+    recent_names, recent_series, recent_subcats, manual_kws = load_history(day)
+    for x in tang + tang2:
+        x["recent_dup"] = bool(not x.get("must_pick") and _is_recent_dup(x, recent_names, recent_subcats, manual_kws))
+        if not x.get("must_pick") and x.get("series") in recent_series:
+            x["score"] -= 3.0
+
+    save_pool(day, tang + tang2)
+
+    if recent_names or recent_subcats or manual_kws:
+        n0 = len(tang) + len(tang2)
+        tang = [x for x in tang if not x["recent_dup"]]
+        tang2 = [x for x in tang2 if not x["recent_dup"]]
+        log(f"去重：近{NAME_COOLDOWN}天已推 {len(recent_names)} 款 / {len(recent_subcats)} 品类 / 手工 {len(manual_kws)} 词，剔除 {n0 - len(tang) - len(tang2)} 条候选")
 
     # 类目配额：食品 5 / 日用 3 / 服饰 5 / 美妆 2（美妆不够就用汤团补）；全局共享 used_subcats 防撞车
     used_subcats = set()
