@@ -39,6 +39,7 @@ COPY = {
 }
 
 CAT_ICON = {1: "食品", 2: "日用", 3: "服饰", 5: "美妆"}
+CAT_EMOJI = {1: "🍽", 2: "🏠", 3: "👗", 5: "✨"}
 
 
 def short_name(p):
@@ -53,8 +54,8 @@ def build_xlsx(plan, path):
     wb = Workbook()
     ws = wb.active
     ws.title = "推广明细"
-    head = ["时间", "类目", "商品", "到手价", "昨日单量", "昨日访客", "转化率",
-            "累计单量", "退款率", "来源号", "链接"]
+    head = ["时间", "类目", "商品", "到手价", "母团单量", "帮卖数", "昨日单量", "累计单量",
+            "退款率", "供货/母团", "亮点标签", "来源号", "链接"]
     ws.append(head)
     hfill = PatternFill("solid", fgColor="C00000")
     hfont = Font(color="FFFFFF", bold=True, size=11)
@@ -65,19 +66,25 @@ def build_xlsx(plan, path):
         c.alignment = Alignment(horizontal="center", vertical="center")
 
     for p in plan:
+        tags = " / ".join(p.get("deal_tags") or [])
+        if p.get("must_pick"):
+            tags = f"必选({p['must_pick']})" + (f" · {tags}" if tags else "")
         ws.append([p["time"], CAT_ICON.get(p["cat"], ""), short_name(p), p["price"],
-                   p["ord_y"], p["uv_y"], f'{p["turn"]}%', p["life_orders"],
+                   p.get("mother_orders", 0), p.get("mother_help_count", 0),
+                   p["ord_y"], p["life_orders"],
                    f'{p["refund_rate"] * 100:.1f}%',
+                   p.get("mother_gh") or p.get("series") or "",
+                   tags,
                    "汤团" if p["account"] == "tang" else "汤团²", p["link"]])
         r = ws.max_row
-        ws.cell(row=r, column=11).font = Font(color="0563C1", underline="single")
-        for c in range(1, 12):
+        ws.cell(row=r, column=13).font = Font(color="0563C1", underline="single")
+        for c in range(1, 14):
             cell = ws.cell(row=r, column=c)
             cell.border = bd
-            if c in (1, 2, 5, 6, 7, 8, 9, 10):
+            if c in (1, 2, 5, 6, 7, 8, 9, 12):
                 cell.alignment = Alignment(horizontal="center")
 
-    widths = [8, 7, 40, 9, 10, 10, 8, 9, 8, 8, 34]
+    widths = [8, 7, 36, 9, 10, 8, 9, 9, 8, 16, 18, 8, 34]
     for i, w in enumerate(widths, 1):
         ws.column_dimensions[get_column_letter(i)].width = w
     ws.freeze_panes = "A2"
@@ -86,16 +93,15 @@ def build_xlsx(plan, path):
     ws2 = wb.create_sheet("选品依据")
     ws2.append(["口径", "说明"])
     rows = [
-        ("数据窗口", "昨日全天（queryPageGhGoodsRank dataType=20）"),
-        ("销量", "昨日该款实际购买件数 buyQuantity"),
-        ("访问量", "昨日该款 UV"),
-        ("转化", "turnRate；UV<10 的样本按置信度收缩，避免「1 访客 1 单=100%」"),
-        ("售后", "该款所在活动累计退款金额/成交金额，≥8% 直接剔除"),
-        ("应季", "12 月权重词：冬季进补、年货礼盒、柑橘、保暖加绒、羊毛蚕丝、护肤"),
-        ("类目", "DeepSeek 四分类（食品/日用/服饰美妆/杂物），缓存复用"),
-        ("类目配额", "食品 5、日用 3（汤团）；服饰 5、美妆 2（汤团² 为主，美妆不够 1 条由汤团补）"),
-        ("供货商", "同系列最多 2 条，避免单一家刷屏；药膏/治疗类不推"),
-        ("排期", "9:00-21:00，早间吃喝、午间日用、下午到晚间穿戴美妆"),
+        ("候选来源", "本团昨日销量榜 + 昨日UV榜 + 主页近期在售热团（不要求本团昨天一定出单）"),
+        ("母团爆品度", "穿透至上游母团，重点参考母团累计总单量与全网帮卖团长数（helpSaleCount）"),
+        ("活动力度", "优先识别买赠（买X送Y/加购/多送）、大促（双12/年终/直降/破价/清仓）等优惠力度大的产品"),
+        ("当季应季", "12 月权重词：冬季进补、年货礼盒、柑橘、茶礼、保暖加绒、羊毛蚕丝、护肤"),
+        ("标志级爆款", "支持按月/日期必选规则（如每月 15 号淼妈/遇喵纪话梅）强制入选"),
+        ("7天不重样", "近 7 天推过的同款直接剔除，近 4 天同系列降权（必选爆款除外）"),
+        ("售后红线", "该款所在活动累计退款金额/成交金额，≥8% 直接剔除"),
+        ("类目分散", "食品 5、日用 3（汤团）；服饰 5、美妆 2（汤团² 为主，美妆不够由汤团补）；同供货商优先分散"),
+        ("排期节奏", "9:00-21:00，早间吃喝、午间日用、下午到晚间穿戴美妆"),
     ]
     for a, b in rows:
         ws2.append([a, b])
@@ -112,10 +118,18 @@ def build_xlsx(plan, path):
 
 
 def build_preview(plan, day):
-    lines = [f"☀️ 早安～{day} 好物表来了！15 场，从早吃到晚 🛒",
+    lines = [f"☀️ 早安～{day} 好物表来了！{len(plan)} 场，从早逛到晚 🛒",
              "点链接直接进团，手慢无👇"]
     for p in plan:
-        icon, txt = COPY.get(p["goodsName"], ("🛍", short_name(p)))
+        if p["goodsName"] in COPY:
+            icon, txt = COPY[p["goodsName"]]
+        else:
+            icon = CAT_EMOJI.get(p.get("cat"), "🛍")
+            tags = [t for t in (p.get("deal_tags") or []) if t in ("买赠", "加赠", "加送", "加购", "拍发多件", "双12", "直降", "清仓", "秒杀")]
+            sn = short_name(p)
+            prefix = f"【{tags[0]}】" if tags and tags[0] not in sn else ""
+            price_s = f" ¥{p['price']:g}" if p.get("price") else ""
+            txt = f"{prefix}{sn}{price_s}"
         lines.append("")
         lines.append(f'{p["time"]} {icon} {txt}')
         lines.append(f"👉 {p['link']}")
@@ -123,14 +137,19 @@ def build_preview(plan, day):
 
 
 def build_md(plan, day, path):
-    L = [f"# {day} 社群推广计划（15 条 · 9:00-21:00）", ""]
-    L.append("| 时间 | 类目 | 商品 | 到手价 | 昨日单 | 昨日UV | 转化 | 累计单 | 退款率 | 来源 |")
-    L.append("|---|---|---|---|---|---|---|---|---|---|")
+    L = [f"# {day} 社群推广计划（{len(plan)} 条 · 9:00-21:00）", ""]
+    L.append("| 时间 | 类目 | 商品 | 到手价 | 母团单 | 帮卖数 | 昨日单 | 退款率 | 供货/母团 | 亮点 | 来源 |")
+    L.append("|---|---|---|---|---|---|---|---|---|---|---|")
     for p in plan:
-        L.append("| {t} | {c} | {n} | ¥{pr} | {o} | {u} | {tr}% | {l} | {r}% | {a} |".format(
+        tags = ",".join((p.get("deal_tags") or [])[:2])
+        if p.get("must_pick"):
+            tags = "必选" + (f"/{tags}" if tags else "")
+        L.append("| {t} | {c} | {n} | ¥{pr} | {mo} | {mh} | {o} | {r}% | {sup} | {tg} | {a} |".format(
             t=p["time"], c=CAT_ICON.get(p["cat"], ""), n=short_name(p), pr=p["price"],
-            o=p["ord_y"], u=p["uv_y"], tr=p["turn"], l=p["life_orders"],
-            r=round(p["refund_rate"] * 100, 1),
+            mo=p.get("mother_orders", 0), mh=p.get("mother_help_count", 0),
+            o=p["ord_y"], r=round(p["refund_rate"] * 100, 1),
+            sup=(p.get("mother_gh") or p.get("series") or "-")[:10],
+            tg=tags or "-",
             a="汤团" if p["account"] == "tang" else "汤团²"))
     L += ["", "## 8:00 预告文案（整段复制发群）", "", "```", build_preview(plan, day).strip(), "```"]
     body = "\n".join(L) + "\n"

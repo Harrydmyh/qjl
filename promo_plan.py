@@ -61,14 +61,60 @@ SEASON = {
     1: ["冬季", "进补", "羊肉", "羊排", "牛腩", "牛肉", "火锅", "汤底", "腊味", "腊肠", "腊肉",
         "阿胶", "红枣", "坚果", "核桃", "腰果", "开心果", "砂糖橘", "橙", "冰糖心", "苹果",
         "车厘子", "草莓", "年货", "礼盒", "汤圆", "水饺", "红糖", "姜茶", "桂圆", "银耳",
-        "蜂蜜", "橘子", "柑橘", "柚子", "板栗", "柿饼", "海鲜", "墨鱼", "干货", "菌菇"],
+        "蜂蜜", "橘子", "柑橘", "柚子", "板栗", "柿饼", "海鲜", "墨鱼", "干货", "菌菇",
+        "茶叶", "茶礼", "普洱", "红茶", "武夷", "热饮", "巧克力", "花胶", "燕窝", "海参",
+        "煲汤", "圣诞", "元旦", "新年"],
     2: ["保暖", "加绒", "羊毛", "护膝", "暖手", "热水袋", "暖贴", "保温", "羽绒被", "棉被",
         "毛毯", "床垫", "加湿器", "护手霜", "润唇", "身体乳", "加厚", "珊瑚绒", "棉拖鞋",
-        "毛巾", "枕", "四件套", "电热毯", "保温杯"],
+        "毛巾", "枕", "四件套", "电热毯", "保温杯", "泡脚", "足浴", "热敷", "暖脚", "烘干"],
     3: ["羽绒", "加绒", "羊毛", "羊绒", "马甲", "大衣", "毛衣", "卫衣", "围巾", "手套",
         "帽", "雪地靴", "保暖裤", "秋裤", "德绒", "面霜", "身体乳", "护手霜", "唇膏",
-        "面膜", "精华", "眼霜", "礼盒", "香水", "护肤", "暖绒", "炽暖", "针织", "打底"],
+        "面膜", "精华", "眼霜", "礼盒", "香水", "护肤", "暖绒", "炽暖", "针织", "打底",
+        "派克", "羊羔毛", "奥粒绒", "护唇", "木瓜膏"],
 }
+
+# 活动力度/买赠/大促信号词
+DEAL_REGEXES = [
+    (re.compile(r"买\s*[0-9一二两三四五六七八九十]+\s*送\s*[0-9一二两三四五六七八九十]+"), "买赠"),
+    (re.compile(r"拍\s*[0-9一二两三四五六七八九十]+\s*发\s*[0-9一二两三四五六七八九十]+"), "拍发多件"),
+]
+DEAL_WORDS = [
+    ("买赠", "买赠"), ("加赠", "加赠"), ("加送", "加送"), ("加购", "加购"),
+    ("多送", "多送"), ("买就送", "买就送"), ("送同款", "送同款"), ("加量不加价", "加量"),
+    ("赠礼", "赠礼"), ("礼袋", "礼袋"),
+    ("双12", "双12"), ("双十二", "双12"), ("年终", "年终"), ("年度", "年度"),
+    ("直降", "直降"), ("立减", "立减"), ("满减", "满减"), ("破价", "破价"),
+    ("清仓", "清仓"), ("抄底", "抄底"), ("底价", "底价"), ("特惠", "特惠"),
+    ("补贴", "补贴"), ("亏本", "亏本"), ("限时", "限时"), ("独家", "独家"),
+    ("撤柜", "撤柜"), ("秒杀", "秒杀"), ("史低", "史低"), ("溯源", "溯源"),
+    ("断货王", "断货王"),
+]
+
+# 冬至 & 冬季吃肉火锅主题加权（12月重点主推）
+HOTPOT_SOLSTICE_WORDS = [
+    "羊肉", "羊排", "羊蝎子", "羊腿", "羊汤", "羊肉卷", "涮肉", "火锅",
+    "肥牛", "牛肉卷", "毛肚", "虾滑", "冬至", "水饺", "饺子", "汤圆",
+    "牛腩", "牛腱", "腊肉", "腊肠",
+]
+THEME_SEARCH_KWS = ("羊肉", "火锅", "水饺")
+
+# 同类大单品归并（防 15:00 羽绒服 + 21:00 棉服 同天撞车）
+SUBCAT_GROUP = {
+    "羽绒服": "羽绒棉服",
+    "儿童羽绒服": "羽绒棉服",
+    "棉服": "羽绒棉服",
+    "棉衣": "羽绒棉服",
+    "派克服": "羽绒棉服",
+}
+DEFAULT_MUST_PICK = [
+    {
+        "name": "每月15号淼妈/遇喵纪话梅",
+        "day_of_month": [15],
+        "goods_kw": ["定制手工话梅王", "遇喵纪话梅", "淼妈", "话梅王"],
+        "match_mode": "any",
+        "search_kw": "话梅",
+    },
+]
 
 # 不进社群推广的品类（合规/口碑风险）
 BLOCK_WORDS = ["药膏", "皮肤膏", "膏药", "医用", "治疗", "降糖", "减肥", "壮阳", "丰胸",
@@ -92,7 +138,7 @@ def log(*a):
     print(time.strftime("%H:%M:%S"), *a, flush=True)
 
 
-# ---------------------------------------------------------------- 鉴权
+# 默认必选规则（可通过 data/promo_must_pick.json 覆盖/扩展）
 def load_headers():
     tok = (os.environ.get("QJL_TOKEN") or "").strip()
     if not tok:
@@ -231,11 +277,52 @@ def find_acts(h, gh, goods, primary, fallback):
     return hits
 
 
-def build_products(h, gh, primary, fallback, top_n=99, workers=6):
-    """昨日有单商品 → 商品级候选（每款一个代表活动）。"""
+def recent_feed_acts(h, gh, gh_type, max_pages=4):
+    """拉取主页最近几页在售活动（即使昨天本团 0 单，只要母团够爆也能进候选池）。"""
+    s = session()
+    out, seen = [], set()
+    now = int(time.time() * 1000)
+    for page in range(1, max_pages + 1):
+        try:
+            r = s.post(BASE + "/ghome-feed/ghome_feed/query_ghome_feed_back_v2",
+                       json={"page": page, "pageSize": 50, "ghId": gh, "keyword": "",
+                             "ghType": gh_type, "sortRule": 10, "activityStatus": 10,
+                             "requireGoodsDTOList": True, "uvOrderCountForC": True},
+                       headers=h, timeout=25).json()
+            lst = (r.get("data") or {}).get("feedItemDTOList") or []
+        except Exception:
+            break
+        if not lst:
+            break
+        for it in lst:
+            a = it.get("actItemDTO") or {}
+            aid = str(a.get("actId") or "")
+            if not aid or aid in seen:
+                continue
+            seen.add(aid)
+            if a.get("activityStatus") != 10 or a.get("pauseSw") == 10 or (a.get("endTime") or 0) <= now:
+                continue
+            sa = shape_act(a)
+            if sa["goods"]:
+                out.append(sa)
+        if not (r.get("data") or {}).get("hasNextPage"):
+            break
+    return out
+
+
+def build_products(h, gh, primary, fallback, top_n=99, uv_extra=50, feed_pages=4,
+                   must_rules=None, workers=6):
+    """候选池 = 昨日销量榜 + 昨日高UV榜 + 主页近期在售热团 + 当天必选规则搜索。"""
     buy = rank_all(h, gh, "buyQuantity")
-    log(f"  昨日报表有单商品 {len(buy)} 条")
-    rows = sorted(buy.values(), key=lambda x: (-x["buyQuantity"], -(x["uv"] or 0)))[:top_n]
+    uv = rank_all(h, gh, "uv", max_pages=10)
+    log(f"  昨日报表：有单 {len(buy)} 条、UV榜 {len(uv)} 条")
+
+    # 合并销量榜前 top_n 与 UV 榜前 uv_extra（让本团昨天没出单但高曝光的品也进来）
+    buy_rows = sorted(buy.values(), key=lambda x: (-x["buyQuantity"], -(x["uv"] or 0)))[:top_n]
+    seen_gid = {g["goodsId"] for g in buy_rows}
+    uv_rows = [g for g in sorted(uv.values(), key=lambda x: -(x["uv"] or 0))
+               if g["goodsId"] not in seen_gid][:uv_extra]
+    rows = buy_rows + uv_rows
 
     def one(g):
         try:
@@ -249,57 +336,128 @@ def build_products(h, gh, primary, fallback, top_n=99, workers=6):
             gid, hits = f.result()
             got[gid] = hits
             done += 1
-            if done % 20 == 0:
+            if done % 30 == 0:
                 log(f"  反查活动 {done}/{len(rows)}")
     by_gid = {g["goodsId"]: g for g in rows}
     hit = sum(1 for v in got.values() if v)
-    log(f"  命中活动 {hit}/{len(rows)}")
+    log(f"  榜单命中活动 {hit}/{len(rows)}")
 
     now = int(time.time() * 1000)
     prods = {}
+
+    def upsert(act, gname, tag, gid=0, ord_y=0, uv_y=0, gmv_y=0, turn=0, again=0, live_ids=None):
+        key = norm(gname)
+        if not key:
+            return
+        p = prods.get(key)
+        if p:
+            p["ord_y"] = max(p["ord_y"], ord_y) if ord_y and p["ord_y"] == 0 else (p["ord_y"] + ord_y)
+            p["uv_y"] = max(p["uv_y"], uv_y) if uv_y and p["uv_y"] == 0 else (p["uv_y"] + uv_y)
+            p["gmv_y"] += gmv_y
+            if act["create"] > p["act"]["create"]:
+                p["act"] = act
+                p["match"] = tag
+                if _price(act) > 0:
+                    p["price"] = _price(act)
+            if live_ids:
+                p["sib"] = list(set(p.get("sib") or []) | set(live_ids))
+            return
+        prods[key] = {
+            "goodsName": gname, "goodsId": gid, "act": act,
+            "ord_y": ord_y, "uv_y": uv_y, "gmv_y": gmv_y,
+            "turn": turn, "again": again,
+            "price": _price(act), "match": tag,
+            "sib": list(live_ids or [act["actId"]]),
+        }
+
     for gid, hits in got.items():
         if not hits:
             continue
         g = by_gid[gid]
-        # 同款：优先「自己能发」的类型，其次最新开的在售团
         live = [(a, gn, tag) for a, gn, tag in hits
                 if a["status"] == 10 and a["pause"] != 10 and (a["end"] or 0) > now]
         if not live:
             continue
         live.sort(key=lambda x: (x[0]["create"]), reverse=True)
         act, gname, tag = live[0]
-        key = norm(gname)
-        p = prods.get(key)
-        if p and p["act"]["create"] >= act["create"]:
-            p["ord_y"] += g["buyQuantity"]
-            p["uv_y"] += g["uv"] or 0
-            p["gmv_y"] += g["gmv"] or 0
+        upsert(act, gname, tag, gid=gid, ord_y=g.get("buyQuantity") or 0,
+               uv_y=g.get("uv") or 0, gmv_y=g.get("gmv") or 0,
+               turn=g.get("turnRate") or 0, again=g.get("againNumber") or 0,
+               live_ids={x[0]["actId"] for x in live})
+
+    # 补充近期主页在售活动（不依赖本团昨天是否出单）
+    feed_acts = recent_feed_acts(h, gh, primary, max_pages=feed_pages)
+    for gt in fallback:
+        if gt in (10, 20):
+            feed_acts += recent_feed_acts(h, gh, gt, max_pages=max(2, feed_pages // 2))
+    added_feed = 0
+    for sa in feed_acts:
+        g0 = _pick_main_goods(sa)
+        if not g0:
             continue
-        if p:
-            p["ord_y"] += g["buyQuantity"]
-            p["uv_y"] += g["uv"] or 0
-            p["gmv_y"] += g["gmv"] or 0
-            p["act"] = act
-        else:
-            prods[key] = {
-                "goodsName": gname, "goodsId": gid, "act": act,
-                "ord_y": g["buyQuantity"], "uv_y": g["uv"] or 0,
-                "gmv_y": g["gmv"] or 0, "turn": g.get("turnRate") or 0,
-                "again": g.get("againNumber") or 0,
-                "price": _price(act), "match": tag,
-            }
-        prods[key]["sib"] = list({x[0]["actId"] for x in live})
+        if norm(g0["name"]) not in prods:
+            added_feed += 1
+        upsert(sa, g0["name"], "feed")
+    log(f"  主页近期在售补充 {added_feed} 款（累计候选 {len(prods)}）")
+
+    # 当天必选规则 + 冬季羊肉火锅主题直搜，防漏掉
+    extra_kws = [(r.get("search_kw") or "").strip() for r in (must_rules or [])]
+    if gh == TANG:
+        extra_kws += list(THEME_SEARCH_KWS)
+    for skw in dict.fromkeys(k for k in extra_kws if k):
+        for gt in (primary, *fallback):
+            if gt not in (10, 20):
+                continue
+            for it in search_feed(h, gh, gt, skw):
+                a = it.get("actItemDTO") or {}
+                if a.get("activityStatus") != 10 or a.get("pauseSw") == 10 or (a.get("endTime") or 0) <= now:
+                    continue
+                sa = shape_act(a)
+                g0 = _pick_main_goods(sa)
+                if g0:
+                    upsert(sa, g0["name"], f"theme:{skw}")
     return list(prods.values())
 
 
+ADDON_SKU_WORDS = ("换购", "试吃装", "赠品", "补差", "运费", "邮费", "专拍", "差价")
+
+
+def _sku_price(g):
+    m = re.match(r"([\d.]+)", str(g.get("price") or ""))
+    if m:
+        try:
+            return float(m.group(1))
+        except ValueError:
+            pass
+    return 0.0
+
+
+def _is_addon_sku(name, price):
+    n = norm(name)
+    if price > 0 and price < 5.0:
+        return True
+    return any(w in n for w in ADDON_SKU_WORDS)
+
+
+def _pick_main_goods(act):
+    """从活动商品列表里挑主推 SKU，避开 0.1 元换购/试吃/赠品子项。"""
+    goods = act.get("goods") or []
+    for g in goods:
+        if not _is_addon_sku(g.get("name") or "", _sku_price(g)):
+            return g
+    return goods[0] if goods else None
+
+
 def _price(act):
+    g = _pick_main_goods(act)
+    if g:
+        p = _sku_price(g)
+        if p > 0:
+            return p
     for g in act["goods"]:
-        m = re.match(r"([\d.]+)", str(g.get("price") or ""))
-        if m:
-            try:
-                return float(m.group(1))
-            except ValueError:
-                pass
+        p = _sku_price(g)
+        if p > 0:
+            return p
     return 0.0
 
 
@@ -338,7 +496,136 @@ def enrich(h, prods, gh, workers=6):
     return prods
 
 
-# ---------------------------------------------------------------- 打分
+def _resolve_mother_act(s, h, aid, atype):
+    """穿透 160 -> 150 -> 上游母团，返回 (mother_act_id, mother_gh_name)。"""
+    def post_frame(path, target_id):
+        try:
+            j = s.post(BASE + path, json={"activityId": int(target_id)},
+                       headers=h, timeout=15).json()
+            if j.get("code") == 200:
+                return (j.get("data") or {}).get("activityRootInfo") or {}
+        except Exception:
+            pass
+        return {}
+
+    cur_id, cur_gh = str(aid), ""
+    if atype == 160:
+        ri = post_frame("/activity-biz/activity/detail/frame/help_sale_child", cur_id)
+        if not ri:
+            return None, ""
+        cur_id = str(ri.get("actId") or "")
+        cur_gh = clean(ri.get("ghName") or "")
+        if not cur_id:
+            return None, cur_gh
+        if ri.get("pghId") in (TANG, TANG2):
+            ri2 = post_frame("/activity-biz/activity/detail/frame/help_sale_root", cur_id)
+            if ri2 and ri2.get("actId"):
+                return str(ri2["actId"]), clean(ri2.get("ghName") or cur_gh)
+        return cur_id, cur_gh
+    if atype == 150:
+        ri = post_frame("/activity-biz/activity/detail/frame/help_sale_root", cur_id)
+        if ri and ri.get("actId"):
+            return str(ri["actId"]), clean(ri.get("ghName") or "")
+    return None, ""
+
+
+def enrich_mother(h, prods, workers=8):
+    """批量补全上游母团的爆品数据（累计单量、累计UV、全网帮卖团长数、母团供货商）。"""
+    import core
+
+    def resolve_one(p):
+        act = p["act"]
+        s = session()
+        mid, mgh = _resolve_mother_act(s, h, act["actId"], act.get("type"))
+        return p, mid, mgh
+
+    mother_map = {}
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        for f in as_completed([ex.submit(resolve_one, p) for p in prods]):
+            p, mid, mgh = f.result()
+            p["mother_act_id"] = mid or ""
+            p["mother_gh"] = mgh or p["act"].get("nick") or ""
+            p["mother_orders"] = p["act"].get("part") or 0
+            p["mother_uv"] = p["act"].get("view") or 0
+            p["mother_help_count"] = 0
+            if mid:
+                mother_map.setdefault(mid, []).append(p)
+
+    unique_mids = list(mother_map.keys())
+    if unique_mids:
+        s = session()
+        for i in range(0, len(unique_mids), 25):
+            batch = unique_mids[i:i + 25]
+            details = core._post_detail_batch(s, h, TANG, batch, fromv=8)
+            for d in details:
+                mid = str(d.get("actId") or "")
+                stat = d.get("actStat") or {}
+                m_ord = stat.get("totalOrderNum") or 0
+                m_uv = stat.get("totalUv") or 0
+                m_help = d.get("helpSaleCount") or 0
+                m_gh = clean(d.get("ghName") or "")
+                for p in mother_map.get(mid, []):
+                    if m_ord:
+                        p["mother_orders"] = max(p["mother_orders"], m_ord)
+                    if m_uv:
+                        p["mother_uv"] = max(p["mother_uv"], m_uv)
+                    p["mother_help_count"] = m_help
+                    if m_gh:
+                        p["mother_gh"] = m_gh
+    return prods
+
+
+def deal_tags(text):
+    """提取活动力度/买赠/大促标签（去重保序）。"""
+    t = clean(text)
+    tags = []
+    for rx, label in DEAL_REGEXES:
+        if rx.search(t) and label not in tags:
+            tags.append(label)
+    for kw, label in DEAL_WORDS:
+        if kw in t and label not in tags:
+            tags.append(label)
+    return tags
+
+
+def load_must_pick(day):
+    """读取当天生效的标志级爆款/必选规则。"""
+    rules = list(DEFAULT_MUST_PICK)
+    cfg_path = os.path.join(DATA, "promo_must_pick.json")
+    if os.path.exists(cfg_path):
+        try:
+            extra = json.load(open(cfg_path, encoding="utf-8"))
+            if isinstance(extra, list):
+                rules = extra
+        except Exception as e:
+            log("读取 promo_must_pick.json 失败:", e)
+    d0 = datetime.date.fromisoformat(day)
+    active = []
+    for r in rules:
+        dom = r.get("day_of_month")
+        if dom and d0.day not in dom:
+            continue
+        dr = r.get("date_range")
+        if dr and len(dr) == 2 and not (dr[0] <= day <= dr[1]):
+            continue
+        active.append(r)
+    return active
+
+
+def match_must_pick(p, rules):
+    """判断商品是否命中当天必选规则，返回命中的规则名（或空串）。"""
+    g_text = norm(p["goodsName"] + p["act"]["name"])
+    s_text = norm((p.get("mother_gh") or "") + p["act"]["name"] + p["act"]["nick"])
+    for r in rules:
+        g_kws = [norm(w) for w in (r.get("goods_kw") or []) if w]
+        s_kws = [norm(w) for w in (r.get("supplier_kw") or []) if w]
+        g_ok = any(w in g_text for w in g_kws) if g_kws else False
+        s_ok = any(w in s_text for w in s_kws) if s_kws else False
+        mode = r.get("match_mode", "all" if (g_kws and s_kws) else "any")
+        hit = (g_ok and s_ok) if mode == "all" else (g_ok or s_ok)
+        if hit:
+            return r.get("name") or "必选爆款"
+    return ""
 def series_of(name):
     """同名系列（活动名里的第一个【】/首个词组）——用来限制同系列刷屏。"""
     m = re.search(r"[【\[](.*?)[】\]]", clean(name))
@@ -359,26 +646,57 @@ def season_hit(name, cat):
     return sum(1 for w in SEASON.get(key, []) if w in n)
 
 
-def score_all(prods, cat_map):
+def score_all(prods, cat_map, must_rules=None):
     if not prods:
         return prods
-    mx = {k: max((p[k] for p in prods), default=1) or 1
-          for k in ("ord_y", "uv_y", "life_orders")}
+    mx = {k: max((p.get(k, 0) for p in prods), default=1) or 1
+          for k in ("ord_y", "uv_y", "life_orders", "mother_orders", "mother_help_count")}
+    must_rules = must_rules or []
     for p in prods:
         p["cat0"] = cat_map.get(p["goodsName"], 4)
         p["series"] = series_of(p["act"]["name"])
         p["cat"] = p["cat0"]
-        conf = min(1.0, p["uv_y"] / 10.0)      # 1 个访客 1 单的「100% 转化」是噪音
+
+        # 1. 母团爆品度 & 全网帮卖潜力（重点参考母团，不要求本团昨天一定出单）
         s = 0.0
-        s += 3.4 * (p["ord_y"] / mx["ord_y"])
-        s += 2.0 * (p["uv_y"] / mx["uv_y"])
-        s += 1.2 * min(p["turn"], 100) / 100 * conf
-        s += 1.0 * (_log(p["life_orders"]) / _log(mx["life_orders"]))
-        sh = season_hit(p["goodsName"] + p["act"]["name"], p["cat0"])
+        s += 2.6 * (_log(p.get("mother_orders", 0)) / _log(mx["mother_orders"]))
+        s += 1.8 * (_log(p.get("mother_help_count", 0)) / _log(mx["mother_help_count"]))
+
+        # 2. 本团昨日表现与累计单量（有单加分，无单不否决）
+        conf = min(1.0, p["uv_y"] / 10.0)
+        s += 1.8 * (p["ord_y"] / mx["ord_y"])
+        s += 1.2 * (p["uv_y"] / mx["uv_y"])
+        s += 0.8 * min(p["turn"], 100) / 100 * conf
+        s += 0.6 * (_log(p["life_orders"]) / _log(mx["life_orders"]))
+
+        # 3. 当季应季 + 活动力度（买赠/加购/大促/直降）
+        full_text = p["goodsName"] + " " + p["act"]["name"]
+        sh = season_hit(full_text, p["cat0"])
         p["season"] = sh
-        s += 1.8 * min(sh, 2) / 2
+        s += 2.0 * min(sh, 2) / 2
+
+        # 冬至 & 羊肉火锅主题加权
+        hp_hits = sum(1 for w in HOTPOT_SOLSTICE_WORDS if w in norm(full_text))
+        if hp_hits and p["cat0"] == 1:
+            s += min(3.5 + 0.8 * (hp_hits - 1), 5.0)
+
+        dtags = deal_tags(full_text)
+        p["deal_tags"] = dtags
+        has_gift = any(t in ("买赠", "加赠", "加送", "加购", "多送", "拍发多件", "买就送", "送同款", "加量")
+                       for t in dtags)
+        deal_sc = min(len(dtags), 3) / 3.0 + (0.4 if has_gift else 0.0)
+        s += 2.2 * min(deal_sc, 1.2)
+
+        # 4. 价格甜区 & 退款惩罚
         s += 0.6 * (1.0 if 9.9 <= p["price"] <= 99 else 0.5 if p["price"] <= 199 else 0.0)
         s -= 14.0 * min(p["refund_rate"], 0.3)
+
+        # 5. 标志级爆款必选加权
+        mname = match_must_pick(p, must_rules)
+        p["must_pick"] = mname
+        if mname:
+            s += 20.0
+
         p["score"] = round(s, 3)
     return prods
 
@@ -389,18 +707,70 @@ def _log(x):
 
 
 HIST_PATH = os.path.join(DATA, "promo_history.json")
-NAME_COOLDOWN = 3      # 同款 N 天内不重复推
-SERIES_PENALTY_DAYS = 2  # 同系列 N 天内降权
+MANUAL_RECENT_PATH = os.path.join(DATA, "promo_recent_manual.json")
+SUBCAT_CACHE_PATH = os.path.join(DATA, "subcat_cache.json")
+NAME_COOLDOWN = 7      # 同款 7 天内不重复推
+SUBCAT_COOLDOWN = 5    # 同单品品类 5 天内不重复推
+SERIES_PENALTY_DAYS = 4  # 同系列 4 天内降权
+
+
+def extract_subcats(names):
+    """用 DeepSeek 提取商品的核心单品品类（2-5字，如 苹果/四件套/羽绒服/核桃），带本地缓存。"""
+    import classify_cat as cc
+    try:
+        cache = json.load(open(SUBCAT_CACHE_PATH, encoding="utf-8"))
+    except Exception:
+        cache = {}
+    todo = [n for n in dict.fromkeys(names) if n and n not in cache]
+    key = cc._key()
+    if todo and key:
+        s = session()
+        model = cc._model()
+        for i in range(0, len(todo), 60):
+            batch = todo[i:i + 60]
+            prompt = (
+                "请为以下每个团购商品提取最核心的具体单品品类名称（2到5个汉字，去掉品牌、规格、营销词）。\n"
+                "要求：同类商品必须给出完全一致的简称，例如：\n"
+                "- 甘肃天水老树花牛苹果5斤 -> 苹果\n"
+                "- 阿克苏冰糖心苹果 -> 苹果\n"
+                "- 新款牛奶绒双拼四件套 -> 四件套\n"
+                "- 长绒棉提花四件套 -> 四件套\n"
+                "- 轻量化排骨羽绒服 -> 羽绒服\n"
+                "- 儿童三防轻薄羽绒服 -> 羽绒服\n"
+                "- 麦愿黑麦坚果棒 -> 坚果棒\n"
+                "- 百年老树干核桃 -> 核桃\n"
+                "- 玫瑰精华油 -> 精华油\n"
+                "请严格按 JSON 对象返回，key 为序号字符串（\"0\", \"1\", ...），value 为品类简称：\n"
+                + json.dumps({str(j): n for j, n in enumerate(batch)}, ensure_ascii=False)
+            )
+            try:
+                r = s.post(cc.API, json={
+                    "model": model,
+                    "messages": [{"role": "user", "content": prompt}],
+                    "temperature": 0.0,
+                    "response_format": {"type": "json_object"},
+                }, headers={"Authorization": f"Bearer {key}"}, timeout=45).json()
+                txt = ((r.get("choices") or [{}])[0].get("message") or {}).get("content") or "{}"
+                parsed = json.loads(txt)
+                for j, orig in enumerate(batch):
+                    val = clean(str(parsed.get(str(j)) or "")).strip()
+                    if val:
+                        cache[orig] = val[:8]
+            except Exception as e:
+                log("subcat 提取失败:", e)
+        json.dump(cache, open(SUBCAT_CACHE_PATH, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    return {n: SUBCAT_GROUP.get(cache.get(n) or "", cache.get(n) or norm(kw_of(n))[:6])
+            for n in names}
 
 
 def load_history(day):
-    """读历史推广记录：返回 (近 N 天已推款名集合, 近 N 天已推系列集合)。"""
+    """读历史推广记录：返回 (近7天已推款名集合, 近4天已推系列集合, 近5天已推单品品类集合, 近7天人工排除关键词)。"""
     try:
         hist = json.load(open(HIST_PATH, encoding="utf-8"))
     except Exception:
         hist = {}
     d0 = datetime.date.fromisoformat(day)
-    names, series = set(), set()
+    names, series, subcats = set(), set(), set()
     for k, v in hist.items():
         try:
             gap = (d0 - datetime.date.fromisoformat(k)).days
@@ -410,7 +780,38 @@ def load_history(day):
             names |= set(v.get("names", []))
         if 1 <= gap <= SERIES_PENALTY_DAYS:
             series |= set(v.get("series", []))
-    return names, series
+        if 1 <= gap <= SUBCAT_COOLDOWN:
+            subcats |= set(v.get("subcats", []))
+
+    # 兼容补读近 7 天的 data/promo_plan_*.json
+    for gap in range(1, NAME_COOLDOWN + 1):
+        d_str = (d0 - datetime.timedelta(days=gap)).isoformat()
+        pj = os.path.join(DATA, f"promo_plan_{d_str}.json")
+        if os.path.exists(pj):
+            try:
+                items = json.load(open(pj, encoding="utf-8")).get("items") or []
+                for it in items:
+                    if it.get("goodsName"):
+                        names.add(norm(it["goodsName"]))
+                    if gap <= SUBCAT_COOLDOWN and it.get("subcat"):
+                        subcats.add(it["subcat"])
+            except Exception:
+                pass
+
+    manual_kws = set()
+    if os.path.exists(MANUAL_RECENT_PATH):
+        try:
+            mdata = json.load(open(MANUAL_RECENT_PATH, encoding="utf-8"))
+            for k, kws in mdata.items():
+                try:
+                    gap = (d0 - datetime.date.fromisoformat(k)).days
+                except Exception:
+                    continue
+                if 1 <= gap <= NAME_COOLDOWN:
+                    manual_kws |= {norm(w) for w in kws if w}
+        except Exception:
+            pass
+    return names, series, subcats, manual_kws
 
 
 def save_history(day, plan):
@@ -420,34 +821,58 @@ def save_history(day, plan):
         hist = {}
     hist[day] = {"names": [norm(p["goodsName"]) for p in plan],
                  "series": sorted({p.get("series") for p in plan if p.get("series")}),
+                 "subcats": sorted({p.get("subcat") for p in plan if p.get("subcat")}),
                  "cats": [p["cat"] for p in plan]}
     for k in sorted(hist)[:-30]:           # 只留最近 30 天
         hist.pop(k)
     json.dump(hist, open(HIST_PATH, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
 
 
-def pick(prods, quota, exclude=None):
-    """按类目配额贪心取，同类同供货商最多 2 条、同款名不重复。"""
+def _is_recent_dup(p, recent_names, recent_subcats, manual_kws):
+    """判断商品是否命中近 7 天已推（精确/模糊/同单品品类/人工近期已发关键词）。"""
+    gn = norm(p["goodsName"])
+    full = norm(p["goodsName"] + p["act"]["name"])
+    if gn in recent_names:
+        return True
+    if p.get("subcat") and p["subcat"] in recent_subcats:
+        return True
+    if any(kw in full for kw in manual_kws):
+        return True
+    for rn in recent_names:
+        if difflib.SequenceMatcher(None, gn, rn).ratio() >= 0.72:
+            return True
+    return False
+
+
+def pick(prods, quota, exclude=None, used_subcats=None):
+    """按类目配额贪心取，优先必选爆款；同单品品类（如苹果/四件套）当天最多1条，供货商优先分散。"""
     out, per_sup = [], {}
     used_names = set(exclude or ())
+    subcats = used_subcats if used_subcats is not None else set()
     for cat, need in quota.items():
         pool = [p for p in prods if p["cat"] == cat]
-        pool.sort(key=lambda p: -p["score"])
+        pool.sort(key=lambda p: (0 if p.get("must_pick") else 1, -p["score"]))
         took = 0
-        for p in pool:
-            if took >= need:
-                break
-            if norm(p["goodsName"]) in used_names:
-                continue
-            sup = p.get("series") or p["act"]["nick"] or "?"
-            if per_sup.get(sup, 0) >= 2:
-                continue
-            if p["price"] <= 0:
-                continue
-            out.append(p)
-            used_names.add(norm(p["goodsName"]))
-            per_sup[sup] = per_sup.get(sup, 0) + 1
-            took += 1
+        for cap in (1, 2):
+            for p in pool:
+                if took >= need:
+                    break
+                if norm(p["goodsName"]) in used_names:
+                    continue
+                sc = p.get("subcat") or ""
+                if sc and sc in subcats and not p.get("must_pick"):
+                    continue
+                sup = p.get("mother_gh") or p.get("series") or p["act"]["nick"] or "?"
+                if per_sup.get(sup, 0) >= cap:
+                    continue
+                if p["price"] <= 0:
+                    continue
+                out.append(p)
+                used_names.add(norm(p["goodsName"]))
+                if sc:
+                    subcats.add(sc)
+                per_sup[sup] = per_sup.get(sup, 0) + 1
+                took += 1
         log(f"  {CAT.get(cat)} 目标 {need}，取到 {took}")
     return out
 
@@ -539,11 +964,15 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--date", default="", help="推广日期 YYYY-MM-DD，默认明天")
     ap.add_argument("--n", type=int, default=15)
+    ap.add_argument("--no-history", action="store_true", help="不写入 promo_history.json")
     args = ap.parse_args()
 
     day = args.date or (datetime.date.today() + datetime.timedelta(days=1)).isoformat()
     h = load_headers()
     os.makedirs(OUTDIR, exist_ok=True)
+    must_rules = load_must_pick(day)
+    if must_rules:
+        log("当日生效必选规则:", [r.get("name") for r in must_rules])
 
     import classify_cat as cc
 
@@ -552,10 +981,11 @@ def main():
         ("tang", TANG, 20, (10, 105)),
         ("tang2", TANG2, 10, (20,)),
     ):
-        log(f"[{acc}] 抓昨日榜单并反查活动")
-        prods = build_products(h, gh, primary, fallback)
-        log(f"[{acc}] 商品级候选 {len(prods)}，补累计单量/退款")
+        log(f"[{acc}] 抓昨日榜单 + 主页近期在售热团")
+        prods = build_products(h, gh, primary, fallback, must_rules=must_rules)
+        log(f"[{acc}] 商品级候选 {len(prods)}，补本团单量/退款 & 母团爆品数据")
         prods = enrich(h, prods, gh)
+        prods = enrich_mother(h, prods)
         for p in prods:
             p["account"] = acc
         all_prods += prods
@@ -566,13 +996,22 @@ def main():
     import collections as _c
     log("  类目分布:", dict(_c.Counter(cat_map.values())))
 
-    all_prods = score_all(all_prods, cat_map)
+    all_prods = score_all(all_prods, cat_map, must_rules=must_rules)
     tang = [p for p in all_prods if p["account"] == "tang"]
     tang2 = [p for p in all_prods if p["account"] == "tang2"]
 
     def gate(x):
-        """售后低 + 有真实样本：退款率 ≥8% 不要；1 个访客 1 单的「100% 转化」不要。"""
-        return x["refund_rate"] < 0.08 and (x["uv_y"] >= 3 or x["life_orders"] >= 5)
+        """售后低 + 有真实热度：不要求本团昨天出单，母团爆品/全网多团长帮卖/必选均可过闸。"""
+        if x["refund_rate"] >= 0.08:
+            return False
+        if _is_addon_sku(x["goodsName"], x["price"]):
+            return False
+        if x.get("must_pick"):
+            return True
+        return (x["uv_y"] >= 3 or x["life_orders"] >= 5
+                or x.get("mother_orders", 0) >= 150
+                or x.get("mother_help_count", 0) >= 30
+                or (x["act"].get("part") or 0) >= 80)
 
     def badname(x):
         n = norm(x["goodsName"])
@@ -582,15 +1021,20 @@ def main():
     tang2 = [x for x in tang2 if gate(x) and not badname(x)]
     log(f"闸门后：汤团 {len(tang)} 条、汤团² {len(tang2)} 条")
 
-    # 每天不重样：近 3 天推过的同款直接剔除，近 2 天推过的同系列降权
-    recent_names, recent_series = load_history(day)
-    if recent_names:
-        n0 = len(tang) + len(tang2)
-        tang = [x for x in tang if norm(x["goodsName"]) not in recent_names]
-        tang2 = [x for x in tang2 if norm(x["goodsName"]) not in recent_names]
-        log(f"去重：近{NAME_COOLDOWN}天已推 {len(recent_names)} 款，剔除 {n0 - len(tang) - len(tang2)} 条候选")
+    # 用 DeepSeek 提取细粒度单品品类（同一天不撞两条苹果/两条四件套，跨天也用于去重）
+    subcat_map = extract_subcats([x["goodsName"] for x in tang + tang2])
     for x in tang + tang2:
-        if x.get("series") in recent_series:
+        x["subcat"] = subcat_map.get(x["goodsName"]) or ""
+
+    # 每天不重样：近 7 天推过的同款/模糊相似/近5天同品类/人工近期已发关键词直接剔除（必选爆款除外）
+    recent_names, recent_series, recent_subcats, manual_kws = load_history(day)
+    if recent_names or recent_subcats or manual_kws:
+        n0 = len(tang) + len(tang2)
+        tang = [x for x in tang if x.get("must_pick") or not _is_recent_dup(x, recent_names, recent_subcats, manual_kws)]
+        tang2 = [x for x in tang2 if x.get("must_pick") or not _is_recent_dup(x, recent_names, recent_subcats, manual_kws)]
+        log(f"去重：近{NAME_COOLDOWN}天已推 {len(recent_names)} 款 / {len(recent_subcats)} 品类 / 手工 {len(manual_kws)} 词，剔除 {n0 - len(tang) - len(tang2)} 条候选")
+    for x in tang + tang2:
+        if not x.get("must_pick") and x.get("series") in recent_series:
             x["score"] -= 3.0
 
     def is_beauty(p):
@@ -603,19 +1047,20 @@ def main():
     for x in tang:                     # 汤团的美妆只在汤团² 不够时补位
         x["cat"] = 5 if (is_beauty(x) and x["cat0"] in (2, 3)) else x["cat0"]
 
-    # 类目配额：食品 5 / 日用 3 / 服饰 4 / 美妆 3（美妆不够就用服饰补）
+    # 类目配额：食品 5 / 日用 3 / 服饰 5 / 美妆 2（美妆不够就用汤团补）；全局共享 used_subcats 防撞车
+    used_subcats = set()
     quota_tang = {1: 5, 2: 3}
     log("汤团：")
-    pick_t = pick(tang, quota_tang)
+    pick_t = pick(tang, quota_tang, used_subcats=used_subcats)
     taken = {norm(x["goodsName"]) for x in pick_t}
     log("汤团²：")
-    pick_t2 = pick(tang2, {5: 2, 3: 5}, exclude=taken)
+    pick_t2 = pick(tang2, {5: 2, 3: 5}, exclude=taken, used_subcats=used_subcats)
     taken |= {norm(x["goodsName"]) for x in pick_t2}
 
     gap = 2 - len([x for x in pick_t2 if x["cat"] == 5])
     if gap > 0:                                    # 汤团² 美妆不够 → 汤团补
         log(f"汤团² 美妆只有 {2 - gap} 条，汤团补 {gap} 条")
-        pick_t += pick(tang, {5: gap}, exclude=taken)
+        pick_t += pick(tang, {5: gap}, exclude=taken, used_subcats=used_subcats)
     plan = schedule(pick_t + pick_t2)
     plan = attach_links(h, plan)
 
@@ -624,12 +1069,16 @@ def main():
     pj = os.path.join(DATA, f"promo_plan_{day}.json")
     json.dump(out, open(pj, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
 
-    save_history(day, plan)
+    if not args.no_history:
+        save_history(day, plan)
     log(f"计划 {len(plan)} 条 → {pj}")
     for p in plan:
-        log(f"  {p['time']} {CAT.get(p['cat'])} 单{p['ord_y']:>3} UV{p['uv_y']:>4} "
-            f"转{p['turn']:>3}% 退{p['refund_rate']*100:>4.1f}% ¥{p['price']:>6.1f} "
-            f"{p['goodsName'][:26]}")
+        tags = ",".join(p.get("deal_tags") or [])
+        m_info = f"母{p.get('mother_orders', 0)}/帮{p.get('mother_help_count', 0)}"
+        must_tag = f" [必选:{p['must_pick']}]" if p.get("must_pick") else ""
+        log(f"  {p['time']} {CAT.get(p['cat'])} 昨日{p['ord_y']:>2} {m_info} "
+            f"¥{p['price']:>6.1f} [{tags}] {p.get('mother_gh', '')[:8]} "
+            f"{p['goodsName'][:22]}{must_tag}")
     return out
 
 
