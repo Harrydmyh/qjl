@@ -45,6 +45,7 @@ DATA = ROOT / "data"
 CACHE_PATH = DATA / "open_profit_cache.json"
 STATE_PATH = DATA / "close_zero_state.json"
 LOG_PATH = DATA / "close_zero_log.jsonl"
+LINK_CACHE_PATH = DATA / "short_link_cache.json"
 
 CHANNEL_FEE = 0.0060          # 支付通道费 = 实付 × 0.6%（见 dw/act_profit.py 说明）
 ACCOUNTS = [("汤团", "PspU4o9_bsxkBH0_6c6cef00"), ("汤团²", "PsHHJN8_bsMtSbS_b09f0984")]
@@ -208,6 +209,66 @@ def load_candidates(state: dict) -> dict[str, dict]:
     return out
 
 
+# ---------------------------------------------------------------- 短链
+def _load_link_cache() -> dict:
+    try:
+        return json.loads(LINK_CACHE_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def ensure_short_link(headers: dict, act_id: str) -> str | None:
+    """取活动的群接龙小程序短链（#小程序://群接龙/xxxx），带本地缓存。
+
+    先查 data/short_link_cache.json（周报等其它脚本共用），没有就调
+    POST /wxa-link/pc/gen_short_link 生成并写回缓存；失败返回 None。
+    """
+    aid = str(act_id)
+    cache = _load_link_cache()
+    if cache.get(aid):
+        return cache[aid]
+    try:
+        import hot_acts_report as H
+        link = H.gen_short_link(aid, headers)
+    except Exception as exc:
+        print(f"[warn] 生成短链失败 {aid}: {exc}")
+        return None
+    if link:
+        with _LOCK:
+            cache = _load_link_cache()
+            cache[aid] = link
+            try:
+                LINK_CACHE_PATH.write_text(
+                    json.dumps(cache, ensure_ascii=False, indent=1), encoding="utf-8")
+            except Exception as exc:
+                print(f"[warn] 写短链缓存失败: {exc}")
+    return link
+
+
+def backfill_links(headers: dict) -> int:
+    """给历史已关闭记录补短链（data/close_zero_state.json 的 closed[*].link）。"""
+    state = load_state()
+    todo = [aid for aid, r in state["closed"].items() if not r.get("link")]
+    if not todo:
+        print("短链已齐，无需补齐")
+        return 0
+    n = 0
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        futs = {pool.submit(ensure_short_link, headers, aid): aid for aid in todo}
+        for fut in futs:
+            aid = futs[fut]
+            try:
+                link = fut.result()
+            except Exception:
+                link = None
+            if link:
+                state["closed"][aid]["link"] = link
+                n += 1
+    save_state(state)
+    print(f"补齐短链 {n}/{len(todo)}")
+    return n
+
+
 # ---------------------------------------------------------------- 单条处理
 def process_one(session, headers, act_id: str, cand: dict, dry_run: bool) -> dict:
     a = fetch_detail(session, headers, int(act_id), cand.get("type"))
@@ -263,7 +324,11 @@ def run(dry_run: bool = False) -> dict:
         if not aid:
             continue
         if r["result"] in ("closed", "closed_unverified"):
-            state["closed"][aid] = {**r, "closedAt": now_str()}
+            link = ensure_short_link(headers, aid)
+            rec = {**r, "closedAt": now_str()}
+            if link:
+                rec["link"] = link
+            state["closed"][aid] = rec
             append_log({"at": now_str(), "dryRun": dry_run, **r})
         # 其余结果（没过复核/已不在售/查询失败）不入账，下一轮还会再看
         elif r["result"] == "would_close" and dry_run:
@@ -282,7 +347,11 @@ def run(dry_run: bool = False) -> dict:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true", help="只看不动手")
+    ap.add_argument("--backfill-links", action="store_true", help="只给历史已关闭记录补短链，不巡检")
     args = ap.parse_args()
+    if args.backfill_links:
+        backfill_links(core.make_headers(load_config()))
+        return 0
     try:
         res = run(dry_run=args.dry_run)
     except Exception as exc:

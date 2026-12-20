@@ -52,6 +52,7 @@ SAMPLE_CLOSED = [{
     "actId": "2611060001835646", "actName": "天然雨露洗衣液 2L 装",
     "activityType": 150, "gmv": 59.0, "refund": 0.0, "income": 0.0,
     "real": -0.35, "ratePct": -0.6, "closedAt": "2026-12-20 19:33:05",
+    "link": "#小程序://群接龙/SampleLink01",
 }]
 SAMPLE_REFUND = {
     "at": "2026-12-20 21:00:05", "cacheUpdatedAt": "2026-12-20 20:30:00",
@@ -177,7 +178,7 @@ def _safe(s, fallback="—") -> str:
     return s or fallback
 
 
-NAME_MAX = 26
+NAME_MAX = 18
 
 
 def _short(s, n: int = NAME_MAX, fallback: str = "（未命名）") -> str:
@@ -209,6 +210,9 @@ def build_closed_message(rows: list[dict], at: str | None = None,
         rate = r.get("ratePct")
         rate_txt = f"{rate}%" if rate is not None else "—"
         out.append(f"> 实留 <font color=\"warning\">{_money_exact(r.get('real'))} 元</font>（{rate_txt}）· 停团 {_safe(r.get('closedAt'))}")
+        link = _safe(r.get("link"), "")
+        if link:
+            out.append(f"> 短链 {link}")
     if n > MAX_CLOSED_ROWS:
         out.append(f"\n> 其余 {n - MAX_CLOSED_ROWS} 条未展开（完整名单见 data/close_zero_state.json）")
     return "\n".join(out)
