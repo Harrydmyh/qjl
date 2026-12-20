@@ -81,6 +81,39 @@ def make_headers(config):
     }
 
 
+# 活动详情帧接口按活动类型分：传错会报 5204「接龙类型与请求接口类型不一致」
+ACTIVITY_FRAME_BY_TYPE = {150: "help_sale_root", 160: "help_sale_child", 20: "open_group_child"}
+ACTIVITY_FRAME_FALLBACK = ("help_sale_root", "help_sale_child", "open_group_child")
+
+
+def fetch_activity_detail(session, headers, act_id, act_type=None, timeout=20):
+    """拉活动详情（含平台利润 activityStatInfo.pureIncome，单位分）。
+
+    返回 {"activity": {...}, "stat": {...}}；失败返回 None。
+    pureIncome 是平台算的最终纯收入：已经扣过接龙活动服务费、商品差价、
+    **利润推荐佣金** 等平台扣项（2026-12-20 核实），不需要再额外扣 0.6% 通道费。
+    """
+    order = []
+    if act_type in ACTIVITY_FRAME_BY_TYPE:
+        order.append(ACTIVITY_FRAME_BY_TYPE[act_type])
+    order += [e for e in ACTIVITY_FRAME_FALLBACK if e not in order]
+    for ep in order:
+        try:
+            r = session.post(
+                BASE_URL + f"/activity-biz/activity/detail/frame/{ep}",
+                json={"activityId": int(act_id)}, headers=headers, timeout=timeout,
+            )
+            d = r.json()
+        except Exception:
+            continue
+        if d.get("code") == 200:
+            data = d.get("data") or {}
+            a = data.get("activity")
+            if a:
+                return {"activity": a, "stat": data.get("activityStatInfo") or {}}
+    return None
+
+
 def _commission_val(v):
     """开团载荷里的 `commissionPercent`：**必须带真实值，绝不能是 None**。
 

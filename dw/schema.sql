@@ -182,6 +182,7 @@ CREATE TABLE IF NOT EXISTS fact_act_profit (
     commission_in_fen  BIGINT DEFAULT 0,
     commission_out_fen BIGINT DEFAULT 0,
     income_fen         BIGINT DEFAULT 0,
+    pure_income_fen    BIGINT,
     in_rate            NUMERIC(8,4) DEFAULT 0,
     out_rate           NUMERIC(8,4) DEFAULT 0,
     keep_rate          NUMERIC(8,4) DEFAULT 0,
@@ -191,6 +192,7 @@ CREATE TABLE IF NOT EXISTS fact_act_profit (
     updated_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     PRIMARY KEY (act_id, snapshot_date)
 );
+ALTER TABLE fact_act_profit ADD COLUMN IF NOT EXISTS pure_income_fen BIGINT;
 CREATE INDEX IF NOT EXISTS idx_act_profit_snap ON fact_act_profit (snapshot_date, keep_rate_net DESC);
 CREATE INDEX IF NOT EXISTS idx_act_profit_pact ON fact_act_profit (pact_id);
 
@@ -322,16 +324,22 @@ CREATE TABLE IF NOT EXISTS dm_leader_daily (
 );
 
 -- ================= 看板视图 =================
--- 口径说明（2026-12-20 修订）：
+-- 口径说明（2026-12-20 修订，用户拍板）：
 --  1. 每场团取「它自己最新的一次快照」(v_act_latest)，而不是全局 MAX(snapshot_date)。
 --     旧写法在每天 08:10 之后（只刷近 2 天活动的快照）会让全站只剩 ~380 场团，
 --     直到 23:40 全量重算前，所有看板的利润口径都是残缺的。
---  2. 通道费 0.6% 是按「实付(gmv)」收的，不是按净成交；真正到手 = income − 0.6% × gmv。
+--  2. 利润统一用平台活动详情 activityStatInfo.pureIncome（pure_income_fen）：
+--     自营/帮卖都适用，已经扣过接龙活动服务费、商品差价、利润推荐佣金等平台扣项，
+--     不再额外扣 0.6% 通道费。旧快照没有 pure_income_fen 时才退回旧口径
+--     income_fen − 0.6% × gmv_fen。
+--  3. 先 drop 再建：fact_act_profit 新增列后 v_act_latest 的 p.* 列顺序会变，
+--     直接 CREATE OR REPLACE 会报 cannot change name of view column。
+DROP VIEW IF EXISTS v_board_act, v_board_daily, v_board_goods, v_board_leader, v_act_latest CASCADE;
 CREATE OR REPLACE VIEW v_act_latest AS
 SELECT DISTINCT ON (p.act_id)
     p.*,
     CASE WHEN p.net_fen > 0
-         THEN (p.income_fen::numeric - 0.006 * p.gmv_fen) / p.net_fen
+         THEN COALESCE(p.pure_income_fen::numeric, p.income_fen::numeric - 0.006 * p.gmv_fen) / p.net_fen
          ELSE 0 END AS keep_real
 FROM fact_act_profit p
 ORDER BY p.act_id, p.snapshot_date DESC;
@@ -357,7 +365,7 @@ SELECT
     p.goods_count,
     ROUND(p.commission_in_fen::numeric / 100.0, 2) AS commission_in_yuan,
     ROUND(p.commission_out_fen::numeric / 100.0, 2) AS commission_out_yuan,
-    ROUND(p.income_fen::numeric / 100.0, 2) AS income_yuan,
+    ROUND(COALESCE(p.pure_income_fen::numeric, p.income_fen::numeric - 0.006 * p.gmv_fen) / 100.0, 2) AS income_yuan,
     ROUND(p.in_rate * 100, 2) AS in_rate_pct,
     ROUND(p.out_rate * 100, 2) AS out_rate_pct,
     ROUND(p.keep_rate * 100, 2) AS keep_pct,
@@ -402,7 +410,7 @@ sim AS (
     SELECT
         ad.order_date AS stat_date,
         SUM(ad.net_fen) AS sim_net_fen,
-        SUM(ad.net_fen * COALESCE(p.keep_rate, 0)) AS sim_income_fen,
+        SUM(ad.net_fen * COALESCE(p.keep_real, 0)) AS sim_income_fen,
         SUM(ad.net_fen * COALESCE(p.keep_real, 0)) AS sim_real_fen
     FROM act_day ad
     LEFT JOIN v_act_latest p ON p.act_id = ad.act_id
@@ -453,7 +461,7 @@ SELECT
     COUNT(DISTINCT sh.act_id) AS act_count,
     SUM(sh.cnt) AS buy_count,
     ROUND(SUM(p.net_fen::numeric * sh.w) / 100.0, 2) AS net_yuan,
-    ROUND(SUM(p.income_fen::numeric * sh.w) / 100.0, 2) AS income_yuan,
+    ROUND(SUM(COALESCE(p.pure_income_fen::numeric, p.income_fen::numeric - 0.006 * p.gmv_fen) * sh.w) / 100.0, 2) AS income_yuan,
     CASE WHEN SUM(p.net_fen::numeric * sh.w) > 0
          THEN ROUND((SUM(p.net_fen::numeric * sh.w * p.keep_real) / SUM(p.net_fen::numeric * sh.w)) * 100, 2)
          ELSE 0 END AS real_keep_pct,

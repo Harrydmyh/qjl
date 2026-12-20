@@ -11,14 +11,17 @@
        → pghName  上游供货商
        → orderItemSumInfos 每个商品的件数（几款团用来分摊）
   3. POST /act-data/actPsSta/query_act_sta
-       → income   实收净额（分）＝跟团奖励 － 商品佣金 － 活动服务费
-                  也就是真正打到账上的钱，退款会在 incomes/outcomes 的 refundAmount 里体现
+       → income   旧口径实收净额（分）＝跟团奖励 － 商品佣金 － 活动服务费；
+                  自营团不走这个账本（返 0），且不含平台「利润推荐佣金」扣款，**不再用于利润判定**
+  4. POST /activity-biz/activity/detail/frame/{help_sale_root|help_sale_child|open_group_child}
+       → activityStatInfo.pureIncome  平台口径纯收入（分），自营/帮卖都适用，
+                  已经扣过活动服务费、商品差价、利润推荐佣金等平台扣项。
 
-**实际利润率 = 实收净额 ÷ 净成交额（成交额 － 退款）**
+**实际利润率 = 平台纯收入(pureIncome) ÷ 净成交额（成交额 － 退款）**
 
 ⚠️ 这不是「名义佣金率」。名义佣金率是上游挂出来的比例（比如 15%），
-   而实收净额还要扣掉平台服务费和上游抽走的部分，所以实际利润率会明显低于名义值。
-   看板要回答的是「这一款最终赚了几个点」，所以用实收口径。
+   平台纯收入还要扣掉服务费、上游抽成和平台利润推荐佣金等，所以实际利润率会明显更低。
+   看板要回答的是「这一款最终赚了几个点」，所以统一用平台 pureIncome。
 
 测试用环境变量覆盖：
    QJL_OPEN_LOG           指定开团记录文件（默认 data/open_log.json）
@@ -215,6 +218,8 @@ def fetch_act(session, headers: dict, act_id: int, rec: dict) -> dict:
         "refund": 0,
         "orderNum": 0,
         "income": 0,
+        "pureIncome": None,
+        "activityType": 0,
         "supplier": "",
         "pactId": "",
         "items": [],
@@ -254,6 +259,7 @@ def fetch_act(session, headers: dict, act_id: int, rec: dict) -> dict:
     out["gmv"] = int(data.get("price") or 0)
     out["refund"] = int(data.get("refundPrice") or 0)
     out["orderNum"] = int(data.get("orderCount") or 0)
+    out["activityType"] = int(data.get("activityType") or 0)
     out["supplier"] = clean(data.get("pghName"))
     out["pactId"] = str(data.get("pactId") or "")
     out["items"] = [
@@ -261,13 +267,24 @@ def fetch_act(session, headers: dict, act_id: int, rec: dict) -> dict:
         for x in (data.get("orderItemSumInfos") or [])
     ]
 
+    # 平台纯收入（含利润推荐佣金等平台扣项），自营/帮卖都适用
+    det = core.fetch_activity_detail(session, headers, int(act_id), out["activityType"])
+    if det:
+        da = det.get("activity") or {}
+        out["activityType"] = int(da.get("activityType") or out["activityType"] or 0)
+        pi = (det.get("stat") or {}).get("pureIncome")
+        if pi is not None:
+            out["pureIncome"] = int(pi)
+
     st = _act_sta(session, headers, act_id, out["ownerGhId"])
     sd = st.get("data") or {}
     if st.get("code") == 200:
         # 一单没成的团，资金明细就是空的，这是正常情况，不能算失败
         out["income"] = int(sd.get("income") or 0)
     else:
-        out["err"] = out.get("err") or ("资金明细查询失败: " + str(st.get("msg") or st.get("code")))[:120]
+        # 利润现在走平台 pureIncome；旧账本查失败只在 pureIncome 也没拿到时才标记
+        if out["pureIncome"] is None:
+            out["err"] = out.get("err") or ("资金明细查询失败: " + str(st.get("msg") or st.get("code")))[:120]
     return out
 
 
@@ -345,6 +362,9 @@ def log_meta(log: list[dict]) -> dict:
 
 def _stale(entry: dict, act_date: str) -> bool:
     """今天/昨天的团数据还在变，每次都重取；更早的缓存复用。"""
+    # 旧缓存没有 pureIncome（平台纯收入）→ 有成交的团必须补拉一次，升级口径
+    if "pureIncome" not in entry and (entry.get("gmv") or entry.get("orderNum")):
+        return True
     if entry.get("err"):
         ts = entry.get("ts") or ""
         try:
@@ -499,8 +519,15 @@ def build_rows(days: int = 7, log: list[dict] | None = None) -> list[dict]:
 
         gmv = (e.get("gmv") or 0) / 100.0
         refund = (e.get("refund") or 0) / 100.0
-        income = (e.get("income") or 0) / 100.0
         order_num = int(e.get("orderNum") or 0)
+        err = e.get("err") or ""
+        if e.get("pureIncome") is not None:
+            income = int(e.get("pureIncome") or 0) / 100.0
+        else:
+            # 平台详情拿不到 pureIncome 时退回旧 income（兼容老缓存/已失效的团），并在备注标出
+            income = (e.get("income") or 0) / 100.0
+            if not err and "pureIncome" in e:
+                err = "平台纯收入未取到，暂按旧口径"
 
         for i, nm in enumerate(names):
             if multi:
@@ -526,7 +553,7 @@ def build_rows(days: int = 7, log: list[dict] | None = None) -> list[dict]:
                 "income": inc_i,
                 "margin": (inc_i / net) if net > 0 else None,
                 "share": multi,
-                "err": e.get("err") or "",
+                "err": err,
             })
     rows.sort(key=lambda x: (x["date"], x["time"], x["actId"]), reverse=True)
     return rows
@@ -691,7 +718,7 @@ def build_excel(rows: list[dict], days: int) -> bytes:
     ] for r in rows]
     sheet("开团利润明细",
           ["日期", "开团时间", "开团账号", "商品", "类目", "上游供货商", "订单数",
-           "成交额(元)", "退款(元)", "净成交额(元)", "实收净额(元)", "实际利润率(%)",
+           "成交额(元)", "退款(元)", "净成交额(元)", "平台纯收入(元)", "实际利润率(%)",
            "多款分摊", "团ID", "团名", "备注"],
           detail, [12, 10, 10, 40, 8, 26, 8, 12, 10, 13, 12, 13, 9, 18, 46, 20],
           num_cols=[8, 9, 10, 11, 12])
@@ -700,7 +727,7 @@ def build_excel(rows: list[dict], days: int) -> bytes:
     g = aggregate(rows, "goods")
     sheet("按款汇总",
           ["商品", "类目", "开团次数", "有成交次数", "成交额(元)", "退款(元)", "净成交额(元)",
-           "实收净额(元)", "实际利润率(%)"],
+           "平台纯收入(元)", "实际利润率(%)"],
           [[a["key"], CAT_NAME.get(a["cat"], ""), a["opens"], a["sold"], a["gmv"], a["refund"],
             a["netGmv"], a["income"], (round(a["margin"] * 100, 2) if a["margin"] is not None else None)]
            for a in g],
@@ -710,7 +737,7 @@ def build_excel(rows: list[dict], days: int) -> bytes:
     a_rows = aggregate(rows, "account")
     sheet("按账号汇总",
           ["开团账号", "开团次数", "有成交次数", "成交额(元)", "退款(元)", "净成交额(元)",
-           "实收净额(元)", "实际利润率(%)"],
+           "平台纯收入(元)", "实际利润率(%)"],
           [[a["key"], a["opens"], a["sold"], a["gmv"], a["refund"], a["netGmv"], a["income"],
             (round(a["margin"] * 100, 2) if a["margin"] is not None else None)] for a in a_rows],
           [14, 10, 12, 12, 10, 13, 12, 13], num_cols=[4, 5, 6, 7, 8])
@@ -719,7 +746,7 @@ def build_excel(rows: list[dict], days: int) -> bytes:
     d_rows = sorted(aggregate(rows, "day"), key=lambda x: x["key"])
     sheet("按日汇总",
           ["日期", "开团次数", "有成交次数", "成交额(元)", "退款(元)", "净成交额(元)",
-           "实收净额(元)", "实际利润率(%)"],
+           "平台纯收入(元)", "实际利润率(%)"],
           [[a["key"], a["opens"], a["sold"], a["gmv"], a["refund"], a["netGmv"], a["income"],
             (round(a["margin"] * 100, 2) if a["margin"] is not None else None)] for a in d_rows],
           [12, 10, 12, 12, 10, 13, 12, 13], num_cols=[4, 5, 6, 7, 8])
@@ -730,17 +757,17 @@ def build_excel(rows: list[dict], days: int) -> bytes:
     for line in [
         ["开团利润明细 · 口径说明", ""],
         ["统计区间", f"最近 {days} 天（按开团时间）"],
-        ["数据来源", "开团记录 data/open_log.json + 平台订单统计 + 平台资金明细"],
+        ["数据来源", "开团记录 data/open_log.json + 平台订单统计 + 活动详情 activityStatInfo.pureIncome"],
         ["开团账号", "取自平台订单统计返回的 ghName，可区分汤团 / 汤团²"],
         ["成交额", "平台订单统计 price（含全部订单，未扣退款）"],
         ["净成交额", "成交额 － 退款额"],
-        ["实收净额", "资金明细 income ＝ 跟团奖励 － 商品佣金 － 活动服务费，即真正到账的钱（含已结算与待结算）"],
-        ["实际利润率", "实收净额 ÷ 净成交额 × 100%"],
-        ["为什么不是佣金率", "名义佣金率是上游报的比例，实收还要扣平台服务费和上游抽成，实际利润率会明显更低"],
-        ["多款分摊", "一次开团带多个商品时，成交额与实收净额按各商品的件数占比分摊，并在明细里标「是」"],
+        ["平台纯收入", "活动详情 activityStatInfo.pureIncome：平台算的最终纯收入，已扣活动服务费、商品差价、利润推荐佣金等平台扣项，自营/帮卖统一用这个口径"],
+        ["实际利润率", "平台纯收入 ÷ 净成交额 × 100%"],
+        ["为什么不是佣金率", "名义佣金率是上游报的比例，实际还要扣平台服务费、上游抽成、平台利润推荐佣金，实际利润率会明显更低"],
+        ["多款分摊", "一次开团带多个商品时，成交额与平台纯收入按各商品的件数占比分摊，并在明细里标「是」"],
         ["未识别账号", "极少部分团平台不再返回订单统计（过期/被删），账号留空并计入未识别"],
         ["汇总利润率", "各汇总表都用「总额相除」，不是各条利润率的平均值，避免小样本把均值带偏"],
-        ["本次汇总", f"开团 {s['opens']} 次 · 商品 {s['goods']} 款 · 成交额 ¥{s['gmv']:.2f} · 实收净额 ¥{s['income']:.2f} · 利润率 "
+        ["本次汇总", f"开团 {s['opens']} 次 · 商品 {s['goods']} 款 · 成交额 ¥{s['gmv']:.2f} · 平台纯收入 ¥{s['income']:.2f} · 利润率 "
                      + (f"{s['margin'] * 100:.2f}%" if s["margin"] is not None else "—")],
         ["生成时间", datetime.now().strftime("%Y-%m-%d %H:%M:%S")],
     ]:

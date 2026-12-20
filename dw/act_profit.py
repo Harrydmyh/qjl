@@ -8,7 +8,11 @@
       → price 全期成交额、refundPrice 全期退款、orderCount、pghName 上游供货商、
         orderItemSumInfos 每个规格的件数
   POST /act-data/actPsSta/query_act_sta
-      → income 实收净额、sendItems.incomes/outcomes 佣金收付明细（psType + psTypeStr）
+      → income 旧口径实收净额、sendItems.incomes/outcomes 佣金收付明细（psType + psTypeStr）；
+        自营团不走这个账本（返 0），且不含平台「利润推荐佣金」，**利润判定不再用它**
+  POST /activity-biz/activity/detail/frame/{help_sale_root|help_sale_child|open_group_child}
+      → activityStatInfo.pureIncome 平台纯收入（分）：自营/帮卖统一口径，
+        已扣活动服务费、商品差价、利润推荐佣金等平台扣项（2026-12-20 用户拍板）
 
 ⚠️ 两个必须记住的坑：
   - order_stats 是「按当前账号给视角」的：用非属主账号查会返回全 0，
@@ -16,7 +20,7 @@
   - order_stats 传母团 pactId 返回 0，必须传子团 actId。
   - act_sta 的 income 精确等于 Σincomes + Σoutcomes，**已经扣过平台服务费**
     （psType 100030「接龙活动服务费」就在 outcomes 里）；
-    不在活动账本里的只有通道费（实付 × 0.6%），所以 keep_rate_net = keep_rate − 0.6%。
+    但它不含平台「利润推荐佣金」且自营团为 0，所以看板利润统一改用 pure_income_fen。
 """
 
 from __future__ import annotations
@@ -42,6 +46,9 @@ GH_BY_NAME = {name: gh for name, gh in ACCOUNTS}
 #    income 已经扣过一遍，这里绝对不能再扣，否则重复扣两次。
 #    剩下的只有通道费：实测 = 实付 × 0.6%（昨天 217.34 / 36229.41）。
 CHANNEL_FEE_RATE = 0.0060
+
+DETAIL_FRAME_BY_TYPE = {150: "help_sale_root", 160: "help_sale_child", 20: "open_group_child"}
+DETAIL_FRAME_FALLBACK = ("help_sale_root", "help_sale_child", "open_group_child")
 
 _local = threading.local()
 
@@ -74,6 +81,32 @@ def _act_sta(act_id: int, gh_id: str) -> dict:
         "/act-data/actPsSta/query_act_sta",
         json_body={"actId": int(act_id), "ghId": gh_id, "ghViewType": 10},
     )
+
+
+def _act_detail(act_id: int, gh_id: str, act_type: int | None):
+    """拉活动详情 + 统计，返回 (activity, activityStatInfo)；拿不到返回 (None, {})。"""
+    order = []
+    if act_type in DETAIL_FRAME_BY_TYPE:
+        order.append(DETAIL_FRAME_BY_TYPE[act_type])
+    order += [e for e in DETAIL_FRAME_FALLBACK if e not in order]
+    for ep in order:
+        try:
+            res = _client(gh_id).request(
+                "POST",
+                f"/activity-biz/activity/detail/frame/{ep}",
+                json_body={"activityId": int(act_id)},
+            )
+        except TokenExpiredError:
+            raise
+        except Exception as exc:
+            log.warning("act_detail err act=%s frame=%s: %s", act_id, ep, exc)
+            continue
+        if res.get("code") == 200:
+            data = res.get("data") or {}
+            act = data.get("activity")
+            if act:
+                return act, (data.get("activityStatInfo") or {})
+    return None, {}
 
 
 def fetch_act(act_id: int) -> dict | None:
@@ -116,6 +149,20 @@ def fetch_act(act_id: int) -> dict | None:
     refund = int(stats.get("refundPrice") or 0)
     net = gmv - refund
 
+    # 平台纯收入（含利润推荐佣金等平台扣项，自营/帮卖统一口径）
+    atype = int(stats.get("activityType") or 0)
+    try:
+        det_act, det_stat = _act_detail(act_id, owner_gh, atype)
+    except TokenExpiredError:
+        raise
+    except Exception as exc:
+        log.warning("act_detail err act=%s: %s", act_id, exc)
+        det_act, det_stat = None, {}
+    if det_act:
+        atype = int(det_act.get("activityType") or atype or 0)
+    pure_raw = det_stat.get("pureIncome")
+    pure_income = int(pure_raw) if pure_raw is not None else None
+
     def rate(v: int) -> float:
         return round(v / net, 4) if net > 0 else 0.0
 
@@ -127,7 +174,7 @@ def fetch_act(act_id: int) -> dict | None:
         "owner_gh_id": owner_gh,
         "owner_name": owner_name,
         "supplier_name": str(stats.get("pghName") or ""),
-        "activity_type": int(stats.get("activityType") or 0),
+        "activity_type": atype,
         "gmv_fen": gmv,
         "refund_fen": refund,
         "net_fen": net,
@@ -136,6 +183,7 @@ def fetch_act(act_id: int) -> dict | None:
         "commission_in_fen": c_in,
         "commission_out_fen": abs(c_out),
         "income_fen": income,
+        "pure_income_fen": pure_income,
         "in_rate": rate(c_in),
         "out_rate": rate(abs(c_out)),
         "keep_rate": keep,
@@ -209,7 +257,7 @@ def sync_act_profit(days: int = 0, workers: int = 6, snapshot: datetime.date | N
             r["act_id"], snap, r["pact_id"], r["act_name"], r["owner_gh_id"], r["owner_name"],
             r["supplier_name"], r["activity_type"], r["gmv_fen"], r["refund_fen"], r["net_fen"],
             r["order_count"], r["goods_count"], r["commission_in_fen"], r["commission_out_fen"],
-            r["income_fen"], r["in_rate"], r["out_rate"], r["keep_rate"], r["keep_rate_net"],
+            r["income_fen"], r["pure_income_fen"], r["in_rate"], r["out_rate"], r["keep_rate"], r["keep_rate_net"],
             d0, d1, now,
         ))
         # psType 不是唯一键（同一个码在不同场景含义不同），主键必须带 ps_type_str；
@@ -246,7 +294,7 @@ def sync_act_profit(days: int = 0, workers: int = 6, snapshot: datetime.date | N
                 act_id, snapshot_date, pact_id, act_name, owner_gh_id, owner_name,
                 supplier_name, activity_type, gmv_fen, refund_fen, net_fen,
                 order_count, goods_count, commission_in_fen, commission_out_fen,
-                income_fen, in_rate, out_rate, keep_rate, keep_rate_net,
+                income_fen, pure_income_fen, in_rate, out_rate, keep_rate, keep_rate_net,
                 first_order_date, last_order_date, updated_at
             ) VALUES %s
             ON CONFLICT (act_id, snapshot_date) DO UPDATE SET
@@ -257,6 +305,7 @@ def sync_act_profit(days: int = 0, workers: int = 6, snapshot: datetime.date | N
                 order_count = EXCLUDED.order_count, goods_count = EXCLUDED.goods_count,
                 commission_in_fen = EXCLUDED.commission_in_fen,
                 commission_out_fen = EXCLUDED.commission_out_fen, income_fen = EXCLUDED.income_fen,
+                pure_income_fen = EXCLUDED.pure_income_fen,
                 in_rate = EXCLUDED.in_rate, out_rate = EXCLUDED.out_rate,
                 keep_rate = EXCLUDED.keep_rate, keep_rate_net = EXCLUDED.keep_rate_net,
                 first_order_date = EXCLUDED.first_order_date,

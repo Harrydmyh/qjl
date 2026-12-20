@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""零利润开团链接巡检 —— 每 30 分钟关掉「实留 ≤ 0」的在售开团链接。
+"""零利润开团链接巡检 —— 每轮关掉「平台纯收入 ≤ 0」的在售开团链接。
 
-口径（和看板 real_keep / v_board_act 的「实留%」一致）：
-    净成交 net  = 成交额 gmv − 退款额 refund
-    实留   real = 实收净额 income − 成交额 × 0.6%（支付通道费）
-    利润率     = real ÷ net
-  → 净成交 > 0 且 实留 ≤ 0（不赚钱 / 倒贴）就结束接龙。
+口径（2026-12-20 用户拍板，和看板 v_act_latest / keep_real 一致）：
+    平台纯收入 pureIncome = 活动详情 activityStatInfo.pureIncome（分）
+       平台算的最终纯收入：已扣接龙活动服务费、商品差价、**利润推荐佣金**等平台扣项，
+       自营团和帮卖团统一用这个字段（不再自己用账本 income − 0.6% 估算）。
+    净成交 net = 成交额 gmv − 退款额 refund
+    利润率     = pureIncome ÷ net
+  → 净成交 > 0 且 pureIncome ≤ 0（不赚钱 / 倒贴）就结束接龙。
+  → 有成交但全部退款（净成交 = 0）不管。
 
 关闭接口（来自小程序抓包，2026-12-20 验证）：
     PUT https://apipro.qunjielong.com/activity-biz/act/opt/open_or_close?actId=<id>&status=5
@@ -47,11 +50,8 @@ STATE_PATH = DATA / "close_zero_state.json"
 LOG_PATH = DATA / "close_zero_log.jsonl"
 LINK_CACHE_PATH = DATA / "short_link_cache.json"
 
-CHANNEL_FEE = 0.0060          # 支付通道费 = 实付 × 0.6%（见 dw/act_profit.py 说明）
+# 纯利润判定用平台 pureIncome（已经扣过服务费、利润推荐佣金等），不再额外扣 0.6%
 ACCOUNTS = [("汤团", "PspU4o9_bsxkBH0_6c6cef00"), ("汤团²", "PsHHJN8_bsMtSbS_b09f0984")]
-# 详情帧接口按活动类型分：传错会报 5204「接龙类型与请求接口类型不一致」
-FRAME_BY_TYPE = {150: "help_sale_root", 160: "help_sale_child", 20: "open_group_child"}
-FRAME_FALLBACK = ["help_sale_root", "open_group_child", "help_sale_child"]
 
 _LOCK = threading.Lock()
 
@@ -90,25 +90,11 @@ def append_log(rec: dict) -> None:
 
 # ---------------------------------------------------------------- 接口
 def fetch_detail(session, headers, act_id: int, act_type: int | None = None) -> dict | None:
-    """拿活动详情（顺带状态/类型/属主）。按类型试帧接口，5204 就换下一个。"""
-    order = []
-    if act_type in FRAME_BY_TYPE:
-        order.append(FRAME_BY_TYPE[act_type])
-    order += [e for e in FRAME_FALLBACK if e not in order]
-    for ep in order:
-        try:
-            r = session.post(
-                core.BASE_URL + f"/activity-biz/activity/detail/frame/{ep}",
-                json={"activityId": int(act_id)}, headers=headers, timeout=20,
-            )
-            d = r.json()
-        except Exception:
-            continue
-        if d.get("code") == 200:
-            a = (d.get("data") or {}).get("activity")
-            if a:
-                return a
-    return None
+    """拿活动详情 + 统计（含平台纯收入 activityStatInfo.pureIncome，分）。
+
+    返回 {"activity": {...}, "stat": {...}}；失败返回 None。
+    """
+    return core.fetch_activity_detail(session, headers, int(act_id), act_type)
 
 
 def fetch_stats(session, headers, act_id: int, gh_id: str) -> dict | None:
@@ -178,8 +164,10 @@ def load_candidates(state: dict) -> dict[str, dict]:
                 continue
             g = int(r.get("gmv") or 0)
             net = g - int(r.get("refund") or 0)
-            inc = int(r.get("income") or 0)
-            if g > 0 and net > 0 and inc - CHANNEL_FEE * g <= 0:
+            pi = r.get("pureIncome")
+            if pi is None:              # 旧缓存还没补平台纯收入 → 跳过，下一轮刷新后再判
+                continue
+            if g > 0 and net > 0 and int(pi) <= 0:
                 out[aid] = {"src": "cache", "owner": r.get("owner") or ""}
     except Exception as exc:
         print(f"[warn] 读缓存失败: {exc}")
@@ -190,7 +178,8 @@ def load_candidates(state: dict) -> dict[str, dict]:
         import subprocess
         proc = subprocess.run(
             ["docker", "exec", "qjl-postgres", "psql", "-U", "qjl", "-d", "qjl_dw", "-A", "-t", "-F", "|", "-c",
-             "SELECT act_id, activity_type FROM v_act_latest WHERE net_fen > 0 AND keep_real <= 0"],
+             "SELECT act_id, activity_type FROM v_act_latest "
+             "WHERE net_fen > 0 AND pure_income_fen IS NOT NULL AND pure_income_fen <= 0"],
             capture_output=True, text=True, timeout=90,
         )
         if proc.returncode != 0:
@@ -271,9 +260,11 @@ def backfill_links(headers: dict) -> int:
 
 # ---------------------------------------------------------------- 单条处理
 def process_one(session, headers, act_id: str, cand: dict, dry_run: bool) -> dict:
-    a = fetch_detail(session, headers, int(act_id), cand.get("type"))
-    if not a:
+    det = fetch_detail(session, headers, int(act_id), cand.get("type"))
+    if not det:
         return {"actId": act_id, "result": "detail_fail"}
+    a = det.get("activity") or {}
+    stat = det.get("stat") or {}
     status = a.get("activityStatus")
     name = (a.get("activityName") or "").strip()
     gh = a.get("ghId") or ""
@@ -285,19 +276,27 @@ def process_one(session, headers, act_id: str, cand: dict, dry_run: bool) -> dic
     if not st:
         return {**base, "result": "stats_fail"}
     net = st["gmv"] - st["refund"]
-    real = st["income"] - CHANNEL_FEE * st["gmv"]
-    rate = (real / net * 100) if net > 0 else None
+    pi_raw = stat.get("pureIncome")
+    pure = int(pi_raw) if pi_raw is not None else None
+    rate = (pure / net * 100) if (pure is not None and net > 0) else None
     base.update({"gmv": st["gmv"] / 100, "refund": st["refund"] / 100, "income": st["income"] / 100,
-                 "net": net / 100, "real": round(real / 100, 2), "ratePct": round(rate, 2) if rate is not None else None})
-    if st["gmv"] <= 0 or net <= 0 or real > 0:   # 复核后其实不亏（或没净成交）→ 放过
+                 "net": net / 100,
+                 "pureIncome": round(pure / 100, 2) if pure is not None else None,
+                 "real": round(pure / 100, 2) if pure is not None else None,
+                 "ratePct": round(rate, 2) if rate is not None else None})
+    if st["gmv"] <= 0 or net <= 0:         # 没成交 / 全退款净成交=0 → 不管
+        return {**base, "result": "ok_now"}
+    if pure is None:                       # 平台没返回纯收入（详情异常/已失效）→ 宁可不动
+        return {**base, "result": "pure_missing"}
+    if pure > 0:                           # 复核后其实赚钱 → 放过
         return {**base, "result": "ok_now"}
     if dry_run:
         return {**base, "result": "would_close"}
     ok, msg = close_activity(session, headers, int(act_id))
     if not ok:
         return {**base, "result": "close_fail", "msg": msg}
-    a2 = fetch_detail(session, headers, int(act_id), atype)
-    st2 = (a2 or {}).get("activityStatus")
+    det2 = fetch_detail(session, headers, int(act_id), atype)
+    st2 = ((det2 or {}).get("activity") or {}).get("activityStatus")
     return {**base, "result": "closed" if st2 == 5 else "closed_unverified", "statusAfter": st2}
 
 
@@ -338,9 +337,9 @@ def run(dry_run: bool = False) -> dict:
     for r in done:
         summary[r["result"]] = summary.get(r["result"], 0) + 1
     print(f"[{now_str()}] candidates={len(cands)} 用时{time.time()-t0:.0f}s 结果={summary} dryRun={dry_run}")
-    for r in sorted(done, key=lambda x: x.get("real") or 0):
+    for r in sorted(done, key=lambda x: x.get("pureIncome") if x.get("pureIncome") is not None else 0):
         if r["result"] in ("closed", "closed_unverified", "would_close", "close_fail", "stats_fail", "detail_fail"):
-            print("  ", r["result"], r.get("actId"), f"real={r.get('real')}元 rate={r.get('ratePct')}%", (r.get("actName") or "")[:30], r.get("msg", ""))
+            print("  ", r["result"], r.get("actId"), f"pureIncome={r.get('pureIncome')}元 rate={r.get('ratePct')}%", (r.get("actName") or "")[:30], r.get("msg", ""))
     return {"candidates": len(cands), "summary": summary, "rows": done}
 
 

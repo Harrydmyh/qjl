@@ -51,7 +51,7 @@ TYPE_LABEL = {150: "帮卖（150）", 160: "子团（160）", 20: "跟团（20�
 SAMPLE_CLOSED = [{
     "actId": "2611060001835646", "actName": "天然雨露洗衣液 2L 装",
     "activityType": 150, "gmv": 59.0, "refund": 0.0, "income": 0.0,
-    "real": -0.35, "ratePct": -0.6, "closedAt": "2026-12-20 19:33:05",
+    "pureIncome": -0.35, "real": -0.35, "ratePct": -0.6, "closedAt": "2026-12-20 19:33:05",
     "link": "#小程序://群接龙/SampleLink01",
 }]
 SAMPLE_REFUND = {
@@ -190,15 +190,15 @@ def _short(s, n: int = NAME_MAX, fallback: str = "（未命名）") -> str:
 # ── 消息模板 ───────────────────────────────────────────────────────────────
 def build_closed_message(rows: list[dict], at: str | None = None,
                          title: str = "汤团 · 已被停掉的团") -> str:
-    """模板一：已被停掉的团（close_zero_profit 关停的零/负利润链接）。
+    """模板一：已被停掉的团（close_zero_profit 关停的平台纯收入 ≤ 0 的链接）。
 
-    rows 字段：actId, actName, activityType, gmv, refund, income, real, ratePct, closedAt
+    rows 字段：actId, actName, activityType, gmv, refund, income, pureIncome, ratePct, closedAt
     """
     at = at or time_now()
     rows = list(rows or [])
     n = len(rows)
     out = [f"## {title}（{n} 条）",
-           f"> 实留 ≤ 0 的在售链接已自动结束接龙 · 汇总时间 {at}"]
+           f"> 平台纯收入 ≤ 0 的在售链接已自动结束接龙 · 汇总时间 {at}"]
     if n == 0:
         out.append("> 本轮没有需要停掉的团。")
         return "\n".join(out)
@@ -206,10 +206,13 @@ def build_closed_message(rows: list[dict], at: str | None = None,
         name = _short(r.get("actName"), fallback="（未命名团）")
         tlabel = TYPE_LABEL.get(r.get("activityType"), f"类型 {r.get('activityType') or '—'}")
         out.append(f"\n**{i}. {name}**")
-        out.append(f"> 活动 `{r.get('actId')}` · {tlabel} · 成交 {_money(r.get('gmv'))} 元 / 退款 {_money(r.get('refund'))} 元 / 实收 {_money(r.get('income'))} 元")
+        out.append(f"> 活动 `{r.get('actId')}` · {tlabel} · 成交 {_money(r.get('gmv'))} 元 / 退款 {_money(r.get('refund'))} 元")
         rate = r.get("ratePct")
         rate_txt = f"{rate}%" if rate is not None else "—"
-        out.append(f"> 实留 <font color=\"warning\">{_money_exact(r.get('real'))} 元</font>（{rate_txt}）· 停团 {_safe(r.get('closedAt'))}")
+        profit = r.get("pureIncome")
+        if profit is None:
+            profit = r.get("real")
+        out.append(f"> 平台纯收入 <font color=\"warning\">{_money_exact(profit)} 元</font>（{rate_txt}）· 停团 {_safe(r.get('closedAt'))}")
         link = _safe(r.get("link"), "")
         if link:
             out.append(f"> 短链 {link}")

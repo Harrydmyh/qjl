@@ -472,7 +472,7 @@
             <option value="cat">按类目汇总</option>
           </select>
           <select id="opSort">
-            <option value="income">按实收净额</option>
+            <option value="income">按平台纯收入</option>
             <option value="gmv">按成交额</option>
             <option value="margin">按实际利润率</option>
             <option value="opens">按开团次数</option>
@@ -488,7 +488,7 @@
         <div class="macro-item">商品款数<b id="kpGoods">--</b></div>
         <div class="macro-item">有成交款数<b id="kpSold">--</b></div>
         <div class="macro-item">成交额<b id="kpGmv">--</b></div>
-        <div class="macro-item">实收净额<b id="kpIncome">--</b></div>
+        <div class="macro-item">平台纯收入<b id="kpIncome">--</b></div>
         <div class="macro-item">实际利润率<b id="kpMargin">--</b></div>
         <div class="macro-item">退款率<b id="kpRefundRate">--</b></div>
         <div class="macro-item">待补数据<b id="kpPending">--</b></div>
@@ -1026,7 +1026,7 @@ async function exportReport() {
 }
 
 /* ================= 开团利润 / 实际利润率 =================
-   一行 = 一次开团里的一个商品。利润率 = 实收净额 ÷ 净成交额（不是名义佣金率）
+   一行 = 一次开团里的一个商品。利润率 = 平台纯收入(pureIncome) ÷ 净成交额（不是名义佣金率）
    ========================================================= */
 const CAT_LABEL = { 1: '食品', 2: '日用', 3: '服饰', 4: '杂货', 5: '美妆' };
 let profitRows = [];
@@ -1169,7 +1169,7 @@ function renderProfit() {
     head.innerHTML = `<tr>
       <th>日期</th><th>开团时间</th><th>开团账号</th><th>商品</th><th>类目</th>
       <th>上游供货商</th><th class="num">订单</th><th class="num">成交额</th>
-      <th class="num">退款</th><th class="num">净成交额</th><th class="num">实收净额</th>
+      <th class="num">退款</th><th class="num">净成交额</th><th class="num">平台纯收入</th>
       <th class="num">实际利润率</th><th>备注</th></tr>`;
     body.innerHTML = sortOp(rows).map(r => `
       <tr>
@@ -1191,7 +1191,7 @@ function renderProfit() {
         <td style="font-size:11.5px;color:var(--dim);max-width:190px">${esc(r.err || '')}</td>
       </tr>`).join('');
     document.getElementById('opNote').innerHTML =
-      '一行＝一次开团里的一个商品。带「多款分摊」标记的团，成交额与实收净额按各商品件数占比拆开。';
+      '一行＝一次开团里的一个商品。带「多款分摊」标记的团，成交额与平台纯收入按各商品件数占比拆开。';
     return;
   }
 
@@ -1201,7 +1201,7 @@ function renderProfit() {
   head.innerHTML = `<tr>
     <th>${dimName}</th><th class="num">开团次数</th><th class="num">有成交次数</th>
     <th class="num">成交额</th><th class="num">退款</th><th class="num">净成交额</th>
-    <th class="num">实收净额</th><th class="num">实际利润率</th></tr>`;
+    <th class="num">平台纯收入</th><th class="num">实际利润率</th></tr>`;
   body.innerHTML = agg.map(a => `
     <tr>
       <td style="max-width:320px;${by === 'goods' ? 'font-size:12.5px' : ''}">${esc(a.key)}</td>
@@ -1214,7 +1214,7 @@ function renderProfit() {
       <td class="num" style="${marginStyle(a.margin)}">${fmtPct(a.margin)}</td>
     </tr>`).join('');
   document.getElementById('opNote').innerHTML =
-    '汇总的利润率一律用「总实收净额 ÷ 总净成交额」，不是各行利润率的平均值 —— 小样本的单款利润率很极端，平均会被带偏。';
+    '汇总的利润率一律用「总平台纯收入 ÷ 总净成交额」，不是各行利润率的平均值 —— 小样本的单款利润率很极端，平均会被带偏。';
 }
 
 async function loadProfit() {

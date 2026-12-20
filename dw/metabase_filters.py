@@ -74,7 +74,7 @@ def add(cid, sql, tags, maps):
 
 # ======= 看板 4-7（视图类，每看板一张表） =======
 add(53, '''SELECT stat_date AS "日期", gmv_yuan AS "成交额(元)", refund_yuan AS "退款(元)", net_yuan AS "净成交(元)",
-  order_count AS "订单数", buyer_count AS "买家数", est_income_yuan AS "佣金净额(元)", est_real_yuan AS "实际到手(元)",
+  order_count AS "订单数", buyer_count AS "买家数", est_income_yuan AS "平台纯收入(元)", est_real_yuan AS "实际到手(元)",
   est_real_pct AS "每100留几块", refund_rate_pct AS "退款率(%)"
 FROM v_board_daily
 WHERE {{stat_date}}
@@ -83,7 +83,7 @@ ORDER BY stat_date DESC''',
     {"d_date": "stat_date"})
 
 add(54, '''SELECT goods_name AS "商品", supplier_name AS "供货商", act_count AS "开团场次", buy_count AS "件数",
-  net_yuan AS "净成交(元)", income_yuan AS "佣金净额(元)", real_keep_pct AS "每100留几块", last_order_date AS "最近开团"
+  net_yuan AS "净成交(元)", income_yuan AS "平台纯收入(元)", real_keep_pct AS "每100留几块", last_order_date AS "最近开团"
 FROM v_board_goods
 WHERE {{supplier}} AND {{goods}} AND {{last_date}}
 ORDER BY net_yuan DESC
