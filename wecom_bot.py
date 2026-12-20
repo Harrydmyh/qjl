@@ -215,7 +215,8 @@ def build_closed_message(rows: list[dict], at: str | None = None,
         out.append(f"> 平台纯收入 <font color=\"warning\">{_money_exact(profit)} 元</font>（{rate_txt}）· 停团 {_safe(r.get('closedAt'))}")
         link = _safe(r.get("link"), "")
         if link:
-            out.append(f"> 短链 {link}")
+            # 企微 markdown 只认 [文字](url) 语法；实测 B 写法（短链放链接位）点得开
+            out.append(f"> [打开小程序]({link})")
     if n > MAX_CLOSED_ROWS:
         out.append(f"\n> 其余 {n - MAX_CLOSED_ROWS} 条未展开（完整名单见 data/close_zero_state.json）")
     return "\n".join(out)
