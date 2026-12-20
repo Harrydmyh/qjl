@@ -906,6 +906,30 @@ async def auto_account(body: AutoAccount):
     return {"ok": True, "account": info}
 
 
+# ── 零利润链接巡检（每天 21:00，常驻调度）─────────────────────────────────
+@app.get("/api/close_zero/status")
+async def close_zero_status():
+    import close_zero_runner
+    return close_zero_runner.status()
+
+
+@app.post("/api/close_zero/toggle")
+async def close_zero_toggle(body: AutoToggle):
+    import close_zero_runner
+    st = close_zero_runner.set_enabled(body.enabled)
+    return {"ok": True, "enabled": st.get("enabled")}
+
+
+@app.post("/api/close_zero/run")
+async def close_zero_run(dry_run: bool = True):
+    """手动跑一轮；默认 dry-run 只看不关。"""
+    import close_zero_runner
+    import threading
+    threading.Thread(target=close_zero_runner.execute, kwargs={"dry_run": dry_run, "trigger": "手动"},
+                     daemon=True).start()
+    return {"ok": True, "started": True, "dryRun": dry_run}
+
+
 # ── 合集定时任务（常驻调度，挂在服务里）────────────────────────────────────
 @app.get("/api/collection/status")
 async def collection_status():
@@ -1708,6 +1732,8 @@ async def _start_auto_runner():
     import collection_runner
     auto_runner.ensure_thread()
     collection_runner.ensure_thread()
+    import close_zero_runner
+    close_zero_runner.ensure_thread()
     welcome_sender.start_background_loop(load_config)
 
 
