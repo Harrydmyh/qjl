@@ -930,6 +930,27 @@ async def close_zero_run(dry_run: bool = True):
     return {"ok": True, "started": True, "dryRun": dry_run}
 
 
+# ── 高退款率链接扫描（每天 21:00，只出报告）──────────────────────────────
+@app.get("/api/refund_scan/status")
+async def refund_scan_status():
+    import refund_scan_runner
+    return refund_scan_runner.status()
+
+
+@app.get("/api/refund_scan/report")
+async def refund_scan_report():
+    p = DATA_DIR / "high_refund_report.json"
+    return json.loads(p.read_text(encoding="utf-8")) if p.exists() else {"count": 0, "rows": []}
+
+
+@app.post("/api/refund_scan/run")
+async def refund_scan_run():
+    import refund_scan_runner
+    import threading
+    threading.Thread(target=refund_scan_runner.execute, kwargs={"trigger": "手动"}, daemon=True).start()
+    return {"ok": True, "started": True}
+
+
 # ── 合集定时任务（常驻调度，挂在服务里）────────────────────────────────────
 @app.get("/api/collection/status")
 async def collection_status():
@@ -1734,6 +1755,8 @@ async def _start_auto_runner():
     collection_runner.ensure_thread()
     import close_zero_runner
     close_zero_runner.ensure_thread()
+    import refund_scan_runner
+    refund_scan_runner.ensure_thread()
     welcome_sender.start_background_loop(load_config)
 
 
