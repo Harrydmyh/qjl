@@ -64,6 +64,7 @@
 - **唯一续期入口** `POST /user/login/wx_login_silence`，body `{code, scene:1005, appid:wx059cd327295ab444}`，要 wx.login 一次性 code → 脚本复刻不了；响应头无 set-token。
 - **失效判据**：任何接口返回 `{"code":403,"msg":"登录凭证不合法或已过期"}`（严格校验、过期 3 秒就 403）→ 脚本自停/告警。
 - 有效期实测（2026-11-20 抓包）：签发后**整 7 天**；早期"48 小时"未复现，别当硬结论。
+- **续期机制（源码查证 2026-12-20）**：token 失效实测返回 **HTTP 401**（body code=403）；小程序请求层见 401 → `wx.login()` 拿新 code → `wx_login_silence` 换新票 → 存 storage 并**自动重试原请求**（同 URL 上限 5 次）。无 refresh token、不解析 exp 提前刷；`/mqtt/refresh_token` 只续 MQTT。仍需微信一次性 code，脚本复刻不了。
 
 ## 售后（after_sale_probe.py）
 - 列表 POST `/after-sales-biz/as_order_search/v2/search`。ghViewType 10=别人向我发起（要这个）/20=我向上游，互斥；asStatusList=[10,20] 待处理，[] 会拉到 2024 年归档；searchContent 只认手机号/订单号，售后单号用 asOrderNo。
