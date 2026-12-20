@@ -240,7 +240,7 @@ def snapshot_daily_uv() -> tuple[int, str]:
     today = datetime.date.today()
     now_utc = datetime.datetime.now(datetime.timezone.utc)
 
-    goods = client.fetch_goods_rank_today(max_pages=40)
+    goods = client.fetch_goods_rank_today(max_pages=60)
     g_rows = [
         (
             today, int(g["goodsId"]), g.get("goodsName") or "",
@@ -300,8 +300,23 @@ def snapshot_daily_uv() -> tuple[int, str]:
         act_dim_rows,
     )
 
-    # Fetch single-activity UV concurrently (cap at 250 active recent activities)
-    targets = recent_acts[:250]
+    # 合并最近2天有成交的 act_id + feed 近期活动（避免只抓 feed 导致大量成交活动 UV 漏抓）
+    order_act_ids: list[int] = []
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT DISTINCT act_id FROM fact_orders WHERE order_date >= CURRENT_DATE - INTERVAL '2 days' AND act_id IS NOT NULL"
+            )
+            order_act_ids = [int(r[0]) for r in cur.fetchall()]
+
+    target_map: dict[int, dict] = {}
+    for a in recent_acts[:250]:
+        target_map[int(a["actId"])] = a
+    for aid in order_act_ids:
+        if aid not in target_map:
+            target_map[aid] = {"actId": aid, "viewCount": 0}
+    targets = list(target_map.values())
+
     def _one_stat(a):
         aid = int(a["actId"])
         try:
@@ -323,7 +338,7 @@ def snapshot_daily_uv() -> tuple[int, str]:
         )
 
     uv_rows = []
-    with ThreadPoolExecutor(max_workers=6) as ex:
+    with ThreadPoolExecutor(max_workers=8) as ex:
         for row in ex.map(_one_stat, targets):
             uv_rows.append(row)
 
@@ -512,9 +527,14 @@ def build_daily_marts(stat_date: datetime.date | None = None) -> tuple[int, str]
                 uv AS (
                     SELECT
                         c.act_id,
-                        GREATEST(0, c.enter_person_count - COALESCE(p.enter_person_count, 0)) AS uv_delta
+                        CASE
+                            WHEN p.enter_person_count IS NOT NULL THEN GREATEST(0, c.enter_person_count - p.enter_person_count)
+                            WHEN da.create_time::date = c.stat_date THEN c.enter_person_count
+                            ELSE 0
+                        END AS uv_delta
                     FROM snap_daily_act_uv c
                     LEFT JOIN snap_daily_act_uv p ON p.act_id = c.act_id AND p.stat_date = %s
+                    LEFT JOIN dim_activities da ON da.act_id = c.act_id
                     WHERE c.stat_date = %s
                 ),
                 opens AS (
@@ -620,15 +640,65 @@ def build_daily_marts(stat_date: datetime.date | None = None) -> tuple[int, str]
                     WHERE a.as_date = %s AND o.act_goods_id IS NOT NULL
                     GROUP BY 1
                 ),
-                snap AS (
-                    SELECT goods_id, MAX(goods_name) AS goods_name, MAX(uv) AS uv, MAX(wish_count) AS wish_count
+                snap_raw AS (
+                    SELECT goods_id, TRIM(goods_name) AS goods_name, uv, wish_count
                     FROM snap_daily_goods
                     WHERE stat_date = %s
+                ),
+                snap_by_id AS (
+                    SELECT goods_id, MAX(goods_name) AS goods_name, MAX(uv) AS uv, MAX(wish_count) AS wish_count
+                    FROM snap_raw
                     GROUP BY 1
                 ),
-                base AS (
-                    SELECT goods_id FROM ord
-                    UNION SELECT goods_id FROM snap
+                snap_by_name AS (
+                    SELECT goods_name, MAX(uv) AS uv, MAX(wish_count) AS wish_count
+                    FROM snap_raw
+                    WHERE goods_name <> ''
+                    GROUP BY 1
+                ),
+                ord_enriched AS (
+                    SELECT
+                        o.goods_id,
+                        o.goods_name,
+                        o.buy_quantity,
+                        o.order_count,
+                        o.buyer_count,
+                        o.repeat_buyer_count,
+                        o.gmv_fen,
+                        o.refund_fen,
+                        COALESCE(si.uv, sn.uv, 0) AS uv,
+                        COALESCE(si.wish_count, sn.wish_count, 0) AS wish_count,
+                        COALESCE(af.return_refund_cnt, 0) AS return_refund_cnt,
+                        COALESCE(af.only_refund_cnt, 0) AS only_refund_cnt,
+                        COALESCE(af.exchange_cnt, 0) AS exchange_cnt
+                    FROM ord o
+                    LEFT JOIN snap_by_id si ON si.goods_id = o.goods_id
+                    LEFT JOIN snap_by_name sn ON sn.goods_name = TRIM(o.goods_name)
+                    LEFT JOIN asf af ON af.goods_id = o.goods_id
+                ),
+                snap_only AS (
+                    SELECT
+                        si.goods_id,
+                        si.goods_name,
+                        0::bigint AS buy_quantity,
+                        0::bigint AS order_count,
+                        0::bigint AS buyer_count,
+                        0::bigint AS repeat_buyer_count,
+                        0::bigint AS gmv_fen,
+                        0::bigint AS refund_fen,
+                        si.uv,
+                        si.wish_count,
+                        0::bigint AS return_refund_cnt,
+                        0::bigint AS only_refund_cnt,
+                        0::bigint AS exchange_cnt
+                    FROM snap_by_id si
+                    WHERE NOT EXISTS (SELECT 1 FROM ord o WHERE o.goods_id = si.goods_id)
+                      AND NOT EXISTS (SELECT 1 FROM ord o WHERE TRIM(o.goods_name) = si.goods_name AND si.goods_name <> '')
+                ),
+                combined AS (
+                    SELECT * FROM ord_enriched
+                    UNION ALL
+                    SELECT * FROM snap_only
                 )
                 INSERT INTO dm_goods_daily (
                     stat_date, goods_id, goods_name, sales_rank, buy_quantity, gmv_yuan,
@@ -637,25 +707,21 @@ def build_daily_marts(stat_date: datetime.date | None = None) -> tuple[int, str]
                     exchange_cnt, refund_rate, wish_count, updated_at
                 )
                 SELECT
-                    %s, b.goods_id,
-                    COALESCE(NULLIF(o.goods_name, ''), s.goods_name),
-                    ROW_NUMBER() OVER (ORDER BY COALESCE(o.gmv_fen, 0) DESC, COALESCE(o.buy_quantity, 0) DESC),
-                    COALESCE(o.buy_quantity, 0), ROUND(COALESCE(o.gmv_fen, 0) / 100.0, 2),
-                    COALESCE(o.buyer_count, 0), COALESCE(o.order_count, 0), COALESCE(o.repeat_buyer_count, 0),
-                    CASE WHEN COALESCE(o.buyer_count, 0) > 0
-                         THEN ROUND(COALESCE(o.repeat_buyer_count, 0)::numeric / o.buyer_count, 4) ELSE 0 END,
-                    COALESCE(s.uv, 0),
-                    CASE WHEN COALESCE(s.uv, 0) > 0
-                         THEN ROUND(COALESCE(o.buyer_count, 0)::numeric / s.uv, 4) ELSE 0 END,
-                    ROUND(COALESCE(o.refund_fen, 0) / 100.0, 2),
-                    COALESCE(af.return_refund_cnt, 0), COALESCE(af.only_refund_cnt, 0), COALESCE(af.exchange_cnt, 0),
-                    CASE WHEN COALESCE(o.gmv_fen, 0) > 0
-                         THEN ROUND(COALESCE(o.refund_fen, 0)::numeric / o.gmv_fen, 4) ELSE 0 END,
-                    COALESCE(s.wish_count, 0), NOW()
-                FROM base b
-                LEFT JOIN ord o ON o.goods_id = b.goods_id
-                LEFT JOIN snap s ON s.goods_id = b.goods_id
-                LEFT JOIN asf af ON af.goods_id = b.goods_id
+                    %s, c.goods_id, c.goods_name,
+                    ROW_NUMBER() OVER (ORDER BY c.gmv_fen DESC, c.buy_quantity DESC, c.uv DESC),
+                    c.buy_quantity, ROUND(c.gmv_fen / 100.0, 2),
+                    c.buyer_count, c.order_count, c.repeat_buyer_count,
+                    CASE WHEN c.buyer_count > 0
+                         THEN ROUND(c.repeat_buyer_count::numeric / c.buyer_count, 4) ELSE 0 END,
+                    c.uv,
+                    CASE WHEN c.uv > 0
+                         THEN ROUND(c.buyer_count::numeric / c.uv, 4) ELSE 0 END,
+                    ROUND(c.refund_fen / 100.0, 2),
+                    c.return_refund_cnt, c.only_refund_cnt, c.exchange_cnt,
+                    CASE WHEN c.gmv_fen > 0
+                         THEN ROUND(c.refund_fen::numeric / c.gmv_fen, 4) ELSE 0 END,
+                    c.wish_count, NOW()
+                FROM combined c
                 ON CONFLICT (stat_date, goods_id) DO UPDATE SET
                     goods_name = EXCLUDED.goods_name, sales_rank = EXCLUDED.sales_rank,
                     buy_quantity = EXCLUDED.buy_quantity, gmv_yuan = EXCLUDED.gmv_yuan,

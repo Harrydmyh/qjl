@@ -790,8 +790,8 @@ def publish_collection_pin(session, headers, gh, cid):
         return
     try:
         res = session.post(
-            core.BASE_URL + "/ghome-feed/act_collection/act_collection_stick_opt",
-            json={"ghId": gh, "actCollectionId": cid_int, "stickyOperation": True},
+            core.BASE_URL + "/ghome-feed/act_collection/act_collection_set_2_top",
+            json={"ghId": gh, "actCollectionId": cid_int, "topOperation": True},
             headers=headers, timeout=20,
         ).json()
         log(f"合集 {cid_int} 展示到主页资源位：{res.get('code')} {res.get('data')}")

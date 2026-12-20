@@ -893,7 +893,7 @@ class AutoAccount(BaseModel):
 async def auto_account(body: AutoAccount):
     import auto_runner
     info = auto_runner.save_account(body.model_dump())
-    tok = (body.auth_token or "").strip()
+    tok = (body.authToken or "").strip()
     if tok:
         cfg_p = DATA_DIR / "config.json"
         if cfg_p.exists():

@@ -34,10 +34,10 @@ def main():
         coalesce=True,
     )
 
-    # 2. Daily UV / wish_count snapshots at 12:30 and 23:55
+    # 2. Daily UV / wish_count snapshots (daytime every few hours + 23:55 EOD)
     sched.add_job(
         lambda: _run_with_audit("snapshot_daily_uv", snapshot_daily_uv),
-        CronTrigger(hour=12, minute=30),
+        CronTrigger(hour="10,12,15,18,21", minute=30),
         id="snapshot_uv_midday",
         max_instances=1,
         coalesce=True,
@@ -89,8 +89,16 @@ def main():
         coalesce=True,
     )
 
-    # 6. 活动级利润快照：每天 23:40 全量重算（1358 场约 3.5 分钟，6 并发）。
-    #    避开 :20/:50 的宽表重算和 23:55 的 UV 快照。
+    # 6. 活动级利润快照：
+    #    - 白天每 2 小时刷新近 2 天有单的活动，保证当天看板实收/利润实时可见
+    #    - 每天 23:40 全量重算（1358 场约 3.5 分钟，6 并发），避开 :20/:50 的宽表重算和 23:55 的 UV 快照
+    sched.add_job(
+        lambda: _run_with_audit("sync_act_profit_recent", sync_act_profit, days=2, workers=6),
+        CronTrigger(hour="8,10,12,14,16,18,20,22", minute=10),
+        id="sync_act_profit_recent",
+        max_instances=1,
+        coalesce=True,
+    )
     sched.add_job(
         lambda: _run_with_audit("sync_act_profit", sync_act_profit, days=0, workers=6),
         CronTrigger(hour=23, minute=40),

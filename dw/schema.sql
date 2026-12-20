@@ -320,3 +320,167 @@ CREATE TABLE IF NOT EXISTS dm_leader_daily (
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     PRIMARY KEY (stat_date, leader_gh_id)
 );
+
+-- ================= 看板视图 =================
+-- 口径说明（2026-12-20 修订）：
+--  1. 每场团取「它自己最新的一次快照」(v_act_latest)，而不是全局 MAX(snapshot_date)。
+--     旧写法在每天 08:10 之后（只刷近 2 天活动的快照）会让全站只剩 ~380 场团，
+--     直到 23:40 全量重算前，所有看板的利润口径都是残缺的。
+--  2. 通道费 0.6% 是按「实付(gmv)」收的，不是按净成交；真正到手 = income − 0.6% × gmv。
+CREATE OR REPLACE VIEW v_act_latest AS
+SELECT DISTINCT ON (p.act_id)
+    p.*,
+    CASE WHEN p.net_fen > 0
+         THEN (p.income_fen::numeric - 0.006 * p.gmv_fen) / p.net_fen
+         ELSE 0 END AS keep_real
+FROM fact_act_profit p
+ORDER BY p.act_id, p.snapshot_date DESC;
+
+CREATE OR REPLACE VIEW v_board_act AS
+WITH med AS (
+    SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY keep_real::double precision) AS median_keep
+    FROM v_act_latest WHERE net_fen > 0
+)
+SELECT
+    p.act_id,
+    p.pact_id,
+    p.act_name,
+    p.owner_name,
+    p.supplier_name,
+    p.first_order_date AS open_date,
+    p.last_order_date,
+    ROUND(p.gmv_fen::numeric / 100.0, 2) AS gmv_yuan,
+    ROUND(p.refund_fen::numeric / 100.0, 2) AS refund_yuan,
+    ROUND(p.net_fen::numeric / 100.0, 2) AS net_yuan,
+    CASE WHEN p.gmv_fen > 0 THEN ROUND((p.refund_fen::numeric / p.gmv_fen::numeric) * 100, 2) ELSE 0 END AS refund_rate_pct,
+    p.order_count,
+    p.goods_count,
+    ROUND(p.commission_in_fen::numeric / 100.0, 2) AS commission_in_yuan,
+    ROUND(p.commission_out_fen::numeric / 100.0, 2) AS commission_out_yuan,
+    ROUND(p.income_fen::numeric / 100.0, 2) AS income_yuan,
+    ROUND(p.in_rate * 100, 2) AS in_rate_pct,
+    ROUND(p.out_rate * 100, 2) AS out_rate_pct,
+    ROUND(p.keep_rate * 100, 2) AS keep_pct,
+    ROUND(p.keep_real * 100, 2) AS real_keep_pct,
+    CASE
+        WHEN p.net_fen <= 0 THEN '无成交'
+        WHEN p.keep_real >= 0.06 THEN '值得开'
+        WHEN p.keep_real >= 0.03 THEN '一般'
+        ELSE '别碰'
+    END AS verdict,
+    CASE
+        WHEN p.net_fen > 0 THEN ROUND(((p.keep_real::double precision - med.median_keep))::numeric * 100, 2)
+        ELSE NULL::numeric
+    END AS vs_median_pct
+FROM v_act_latest p
+CROSS JOIN med
+ORDER BY p.net_fen DESC;
+
+CREATE OR REPLACE VIEW v_board_daily AS
+WITH o AS (
+    SELECT
+        order_date AS stat_date,
+        SUM(line_amount_fen) AS gmv_fen,
+        SUM(refund_amount_fen) AS refund_fen,
+        COUNT(DISTINCT order_no) AS order_count,
+        COUNT(DISTINCT uid) AS buyer_count
+    FROM fact_orders
+    WHERE order_date IS NOT NULL
+    GROUP BY order_date
+),
+act_day AS (
+    SELECT
+        order_date,
+        act_id,
+        SUM(line_amount_fen) AS gmv_fen,
+        SUM(line_amount_fen - refund_amount_fen) AS net_fen
+    FROM fact_orders
+    WHERE act_id IS NOT NULL
+    GROUP BY order_date, act_id
+),
+sim AS (
+    SELECT
+        ad.order_date AS stat_date,
+        SUM(ad.net_fen) AS sim_net_fen,
+        SUM(ad.net_fen * COALESCE(p.keep_rate, 0)) AS sim_income_fen,
+        SUM(ad.net_fen * COALESCE(p.keep_real, 0)) AS sim_real_fen
+    FROM act_day ad
+    LEFT JOIN v_act_latest p ON p.act_id = ad.act_id
+    GROUP BY ad.order_date
+)
+SELECT
+    o.stat_date,
+    ROUND(o.gmv_fen / 100.0, 2) AS gmv_yuan,
+    ROUND(o.refund_fen / 100.0, 2) AS refund_yuan,
+    ROUND((o.gmv_fen - o.refund_fen) / 100.0, 2) AS net_yuan,
+    o.order_count,
+    o.buyer_count,
+    ROUND(COALESCE(s.sim_income_fen, 0) / 100.0, 2) AS est_income_yuan,
+    ROUND(COALESCE(s.sim_real_fen, 0) / 100.0, 2) AS est_real_yuan,
+    CASE WHEN COALESCE(s.sim_net_fen, 0) > 0 THEN ROUND((s.sim_income_fen / s.sim_net_fen) * 100, 2) ELSE 0 END AS est_keep_pct,
+    CASE WHEN COALESCE(s.sim_net_fen, 0) > 0 THEN ROUND((s.sim_real_fen / s.sim_net_fen) * 100, 2) ELSE 0 END AS est_real_pct,
+    CASE WHEN o.gmv_fen > 0 THEN ROUND((o.refund_fen / o.gmv_fen) * 100, 2) ELSE 0 END AS refund_rate_pct
+FROM o
+LEFT JOIN sim s ON s.stat_date = o.stat_date
+ORDER BY o.stat_date DESC;
+
+CREATE OR REPLACE VIEW v_board_goods AS
+WITH gs AS (
+    SELECT g.goods_id, g.act_id, SUM(g.buy_count) AS cnt
+    FROM fact_act_goods g
+    JOIN v_act_latest l ON l.act_id = g.act_id AND l.snapshot_date = g.snapshot_date
+    GROUP BY g.goods_id, g.act_id
+),
+tot AS (
+    SELECT act_id, SUM(cnt) AS total FROM gs GROUP BY act_id
+),
+sh AS (
+    SELECT gs.goods_id, gs.act_id, gs.cnt,
+           CASE WHEN tot.total > 0 THEN gs.cnt::numeric / tot.total ELSE 0 END AS w
+    FROM gs
+    JOIN tot USING (act_id)
+),
+gname AS (
+    SELECT g.goods_id, MAX(g.goods_name) AS goods_name
+    FROM fact_act_goods g
+    JOIN v_act_latest l ON l.act_id = g.act_id AND l.snapshot_date = g.snapshot_date
+    GROUP BY g.goods_id
+)
+SELECT
+    sh.goods_id,
+    MAX(gn.goods_name) AS goods_name,
+    MAX(p.supplier_name::text) AS supplier_name,
+    COUNT(DISTINCT sh.act_id) AS act_count,
+    SUM(sh.cnt) AS buy_count,
+    ROUND(SUM(p.net_fen::numeric * sh.w) / 100.0, 2) AS net_yuan,
+    ROUND(SUM(p.income_fen::numeric * sh.w) / 100.0, 2) AS income_yuan,
+    CASE WHEN SUM(p.net_fen::numeric * sh.w) > 0
+         THEN ROUND((SUM(p.net_fen::numeric * sh.w * p.keep_real) / SUM(p.net_fen::numeric * sh.w)) * 100, 2)
+         ELSE 0 END AS real_keep_pct,
+    MAX(p.last_order_date) AS last_order_date
+FROM sh
+JOIN v_act_latest p ON p.act_id = sh.act_id
+LEFT JOIN gname gn ON gn.goods_id = sh.goods_id
+GROUP BY sh.goods_id
+ORDER BY ROUND(SUM(p.net_fen::numeric * sh.w) / 100.0, 2) DESC;
+
+CREATE OR REPLACE VIEW v_board_leader AS
+SELECT
+    fo.pgh_id AS leader_gh_id,
+    MAX(fo.superior_gh_name::text) AS leader_name,
+    COUNT(DISTINCT fo.act_id) AS act_count,
+    COUNT(DISTINCT fo.order_no) AS order_count,
+    ROUND(SUM(fo.line_amount_fen) / 100.0, 2) AS gmv_yuan,
+    ROUND(SUM(fo.refund_amount_fen) / 100.0, 2) AS refund_yuan,
+    ROUND(SUM(fo.line_amount_fen - fo.refund_amount_fen) / 100.0, 2) AS net_yuan,
+    CASE WHEN SUM(fo.line_amount_fen) > 0 THEN ROUND((SUM(fo.refund_amount_fen) / SUM(fo.line_amount_fen)) * 100, 2) ELSE 0 END AS refund_rate_pct,
+    ROUND(SUM((fo.line_amount_fen - fo.refund_amount_fen)::numeric * COALESCE(p.out_rate, 0)) / 100.0, 2) AS est_commission_paid_yuan,
+    CASE WHEN SUM(fo.line_amount_fen - fo.refund_amount_fen) > 0
+         THEN ROUND((SUM((fo.line_amount_fen - fo.refund_amount_fen)::numeric * COALESCE(p.out_rate, 0)) / SUM(fo.line_amount_fen - fo.refund_amount_fen)) * 100, 2)
+         ELSE 0 END AS est_out_rate_pct,
+    MAX(fo.order_date) AS last_order_date
+FROM fact_orders fo
+LEFT JOIN v_act_latest p ON p.act_id = fo.act_id
+WHERE fo.pgh_id IS NOT NULL AND fo.pgh_id::text <> ''
+GROUP BY fo.pgh_id
+ORDER BY ROUND(SUM(fo.line_amount_fen - fo.refund_amount_fen) / 100.0, 2) DESC;

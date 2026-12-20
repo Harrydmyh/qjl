@@ -18,3 +18,4 @@ wecom_groups.py
 
 # 人脸检测编译产物
 tools/facedet
+dw/backup/

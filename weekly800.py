@@ -33,6 +33,8 @@ DATA = os.path.join(ROOT, "data")
 OUT_DIR = os.path.join(ROOT, "周报")
 MIN_ORDERS = 800
 SNAP_PREFIX = "weekly800_snap_"
+# 累加模式：订单数没变的团也照常入表（不再按「零变化」剔除）。想恢复只出有变动的，改成 False
+KEEP_ZERO_CHANGE = True
 RECHECK_DAYS = 30          # 低销老团最迟这么久必须复核一次，避免悄悄涨到 800 的团永远漏掉
 POOL_LOOKBACK_DAYS = 90    # 广场回看窗口的默认值（--lookback 可改；池里已有的 actId 照旧继承）
 BASE_RECHECK_DAYS = 14     # 底池（已确认 ≥ 门槛）多久复核一次在售状态 —— 累计单量不会跌，只有下架会变
@@ -405,20 +407,29 @@ def collect_seeds():
 
 
 # ---------------------------------------------------------------- 2. 逐条详情
-def fetch_one(cfg, session, headers, act_id):
+class FetchError(Exception):
+    pass
+
+
+def fetch_one(cfg, session, headers, act_id, strict=False):
     """取单个活动详情。
 
     服务端按 extraParam.from 做入口级可见性过滤：from=6 会漏掉一批长期团
     （家乡美/屿憩/淘天下等），必须用 8 兜底。先 8，再 6/9/11。
     """
+    errs = 0
     for fromv in (8, 6, 9, 11):
         try:
             out = core._post_detail_batch(session, headers, cfg["gh_id"],
                                           [int(act_id)], fromv=fromv)
         except Exception:
             out = []
+            errs += 1
         if out:
             return out[0]
+    if strict and errs == 4:
+        # 4 次全是网络/token 异常，不是「查无此团」——不能当死团缓存
+        raise FetchError(act_id)
     return None
 
 
@@ -459,15 +470,25 @@ def fetch_details(cfg, act_ids, workers=12, force_all=False, base_ids=None, min_
         if k not in cache:
             todo.append(a)
             continue
-        if is_same_day:
-            continue
         if force_all:
             todo.append(a)
             continue
+        if cache[k] is None:
+            todo.append(a)          # 旧版把报错存成 None：同日也复查一次
+            continue
+        if is_same_day:
+            continue
 
         item = cache[k]
-        if not item:
-            skipped_not_found += 1
+        if item is None:
+            # 旧版把「接口报错」也存成 None，永久跳过 → 真团被误杀。复查一次，之后存带时间戳的占位。
+            todo.append(a)
+            continue
+        if not item.get("actId"):
+            if ((now_ms - (item.get("checkedAt") or 0)) / 86400000) < RECHECK_DAYS:
+                skipped_not_found += 1
+            else:
+                todo.append(a)
             continue
 
         orders = item.get("orders", 0)
@@ -505,12 +526,16 @@ def fetch_details(cfg, act_ids, workers=12, force_all=False, base_ids=None, min_
     t0 = time.time()
     if todo:
         with ThreadPoolExecutor(max_workers=workers) as ex:
-            futs = {ex.submit(fetch_one, cfg, core.make_session(), headers, a): a for a in todo}
+            futs = {ex.submit(fetch_one, cfg, core.make_session(), headers, a, True): a for a in todo}
             for fut in as_completed(futs):
                 a = futs[fut]
-                det = fut.result()
-                item = flatten(det) if det else None
-                if item:
+                try:
+                    det = fut.result()
+                except FetchError:
+                    done += 1          # 报错：保持原缓存不动，下次再查
+                    continue
+                item = flatten(det) if det else {"checkedAt": int(now_ms)}  # 查无此团：占位，RECHECK_DAYS 后复核
+                if det:
                     item["checkedAt"] = int(now_ms)      # 记一下「上次查过」，冻结规则靠它
                 cache[str(a)] = item
                 done += 1
@@ -1613,6 +1638,7 @@ def main():
         print(f"[dedup] {label}: {len(group)} → {len(d)}")
         # 近期有出单
         alive, dead, fresh = [], [], []
+        kept_old = 0
         for r in d:
             p = prev_map.get(str(r["actId"]))
             if p is None:
@@ -1620,9 +1646,15 @@ def main():
                 alive.append(r)
             elif r["orders"] != p:
                 alive.append(r)
+            elif KEEP_ZERO_CHANGE or str(r["actId"]) in schedule_mem:
+                # 累加性质：以前排过 / 开过的团，哪怕订单数没动也要继续留着，
+                # 5 天冷却由执行器开团前现场复核
+                alive.append(r)
+                kept_old += 1
             else:
                 dead.append(r)
-        print(f"[active] {label}: 有变动 {len(alive)-len(fresh)} / 新上榜 {len(fresh)} / 零变化剔除 {len(dead)}")
+        print(f"[active] {label}: 有变动 {len(alive)-len(fresh)-kept_old} / 新上榜 {len(fresh)} / "
+              f"沿用已排过的 {kept_old} / 零变化剔除 {len(dead)}")
         # 帮卖自动开团只静态跳过跨表「重复」，不提前按静态「5天内已开」剥夺排期，
         # 5 天冷却统一由执行器在真正开团当时现场复核（有开过才跳过）。
         if label == "帮卖模式":
