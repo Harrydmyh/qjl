@@ -17,6 +17,17 @@
 ## 网络
 - `core.make_session()` `trust_env=False` + 清 proxies；代理只走 `QJL_PROXY`；起服务前清 `*_proxy`。
 
+## 数据仓库 dw/（云端 150.136.15.0，Postgres qjl_dw）
+- 接入：`ssh -i /Users/apple/Downloads/ssh-key-2026-10-04.key ubuntu@150.136.15.0`（**这台能 SSH**），`sudo -n docker exec qjl-postgres psql -U qjl -d qjl_dw`。容器 qjl-postgres / qjl-dw-etl / qjl-metabase（外部 3002）。云端代码在 `/root/qjl`，ETL 容器内 `/app/dw`。
+- **金额口径**：`fact_orders.pay_amount_fen` 是**整单**金额且每行都复制 → SUM 会重复累加（修前 37.6 万 vs 真实 27.9 万）。一律用 `line_amount_fen`（按「单价×件数」分摊整单实付，合计精确）。`refund_amount_fen` 行级、`order_refund_fen` 订单级。
+- 活动级利润：`fact_act_profit`（PK act_id+snapshot_date）/ `fact_act_commission`（PK 必须带 ps_type_str，psType 非唯一键）/ `fact_act_goods`。
+- **act_sta 的 income 已扣服务费**（psType 100030 就在 outcomes 里），`keep_rate_net` 只再扣通道费 0.6%；重复扣服务费会少算 1.3 个点。
+- `query_activity_order_stats` 必须传**子团 actId**（传母团 pactId 返 0）且用**属主账号**查，否则全 0。
+- 佣金账本**无日期维度** → 按天只能「净成交 × 该团 keep_rate」模拟（实测误差 0.13 点）；快照相减得到的是**到账日**不是售卖日。
+- ghData `dateTag` 只有 today/yesterday/last7/last30，**传日期字符串返回空**；长档位 serviceFeeOut 返 0。
+- 看板视图 `v_board_daily / v_board_goods / v_board_act / v_board_leader`；Metabase 卡片 53-56 / 看板 5-8。Metabase 无 API key、session 无法复用 → 只能直写应用库 + 重启容器。
+- 调度：订单 30 分钟、宽表 :20/:50、活动利润 23:40 全量（1358 场约 3.5 分钟）。
+
 ## 公网部署（搬阿里云复用，别删代码）
 - 密钥闸门 `config.json` 的 `access_key`：本机免密，外部带 cookie/`?k=`/`X-Access-Key`；有反代必开 `strict_access_key`。
 - **CORS 中间件必须写在文件最后**（Starlette insert(0)），否则 401 无 CORS 头。is_local_request 看四样：对端回环+无代理头+Host 回环+无跨站 Origin。
@@ -112,3 +123,10 @@
 
 ## index.html 手机端
 - 窄屏表格→卡片；表头全选/排序入口消失 → 已加 .list-bar 选择条（#mSelectAll/#sortSel）。供应商排序必须 `localeCompare(b,'zh-Hans-CN')`。
+
+## 零利润开团链接巡检（close_zero_profit.py）
+- 结束接龙接口（抓包 2026-12-20 验证）：`PUT /activity-biz/act/opt/open_or_close?actId=<id>&status=5`，body `null`，返回 `{code:200,success:true}`，**幂等**；**没有 `/pc/`**、参数走 query（之前猜的 `/activity-biz/pc/...` + JSON body → 400）。status 5=结束、10=进行中；**结束不可恢复**。
+- 详情帧接口按类型：150→`help_sale_root`、160→`help_sale_child`、20→`open_group_child`；传错报 5204（msg 带 rightType）。
+- 口径：净成交=成交−退款 >0 且 实留=实收−0.6%×成交 ≤0 → 关（与看板 real_keep 一致）。候选两路：`open_profit_cache`（近 7 天开团，两号）+ DW `v_act_latest`（老链接）；关前实时复核、关后复查 status=5。
+- 云端 root crontab：`5,35 * * * * ... close_zero_profit.py`；状态 `data/close_zero_state.json`、流水 `data/close_zero_log.jsonl`。首次（12-20）关了 50 条（150×47、20×3）。
+- 宿主 venv 没 psycopg2 → DW 查询走 `docker exec qjl-postgres psql`。
