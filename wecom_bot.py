@@ -160,7 +160,7 @@ def _clip_utf8(text: str, limit: int) -> str:
 
 def _money(v) -> str:
     try:
-        return f"{float(v):,.2f}".rstrip("0").rstrip(".")
+        return f"{float(v):,.2f}"
     except (TypeError, ValueError):
         return str(v)
 
@@ -175,6 +175,15 @@ def _money_exact(v) -> str:
 def _safe(s, fallback="—") -> str:
     s = str(s or "").replace("\n", " ").strip()
     return s or fallback
+
+
+NAME_MAX = 26
+
+
+def _short(s, n: int = NAME_MAX, fallback: str = "（未命名）") -> str:
+    """商品/团标题截断到 n 个字，避免长标题把消息撑爆 4096 字节。"""
+    t = _safe(s, fallback)
+    return t if len(t) <= n else t[: n - 1] + "…"
 
 
 # ── 消息模板 ───────────────────────────────────────────────────────────────
@@ -193,7 +202,7 @@ def build_closed_message(rows: list[dict], at: str | None = None,
         out.append("> 本轮没有需要停掉的团。")
         return "\n".join(out)
     for i, r in enumerate(rows[:MAX_CLOSED_ROWS], 1):
-        name = _safe(r.get("actName"), "（未命名团）")
+        name = _short(r.get("actName"), fallback="（未命名团）")
         tlabel = TYPE_LABEL.get(r.get("activityType"), f"类型 {r.get('activityType') or '—'}")
         out.append(f"\n**{i}. {name}**")
         out.append(f"> 活动 `{r.get('actId')}` · {tlabel} · 成交 {_money(r.get('gmv'))} 元 / 退款 {_money(r.get('refund'))} 元 / 实收 {_money(r.get('income'))} 元")
@@ -225,7 +234,7 @@ def build_high_refund_message(report: dict, title: str = "汤团 · 高退款率
         out.append("> 本轮没有命中高退款率的链接。")
         return "\n".join(out)
     for i, r in enumerate(rows[:MAX_REFUND_ROWS], 1):
-        name = _safe(r.get("name"), "（未命名商品）")
+        name = _short(r.get("name"), fallback="（未命名商品）")
         out.append(f"\n**{i}. {name}**")
         out.append(f"> 活动 `{r.get('actId')}` · {_safe(r.get('owner'))} · 供货商 {_safe(r.get('supplier'))}")
         out.append(f"> 成交 {_money(r.get('gmv'))} 元 · 退款 {_money(r.get('refund'))} 元 · 退款率 <font color=\"warning\">{_safe(r.get('refundRate'))}%</font> · {r.get('orderNum', '—')} 单")
