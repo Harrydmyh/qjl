@@ -951,6 +951,19 @@ async def refund_scan_run():
     return {"ok": True, "started": True}
 
 
+# ── 企微群推送（每天 21:10）──────────────────────────────────────────────
+@app.get("/api/wecom/status")
+async def wecom_status():
+    import wecom_runner
+    return wecom_runner.status()
+
+
+@app.post("/api/wecom/toggle")
+async def wecom_toggle(body: AutoToggle):
+    import wecom_runner
+    return {"ok": True, "enabled": wecom_runner.set_enabled(body.enabled).get("enabled")}
+
+
 # ── 合集定时任务（常驻调度，挂在服务里）────────────────────────────────────
 @app.get("/api/collection/status")
 async def collection_status():
@@ -1757,6 +1770,8 @@ async def _start_auto_runner():
     close_zero_runner.ensure_thread()
     import refund_scan_runner
     refund_scan_runner.ensure_thread()
+    import wecom_runner
+    wecom_runner.ensure_thread()
     welcome_sender.start_background_loop(load_config)
 
 
