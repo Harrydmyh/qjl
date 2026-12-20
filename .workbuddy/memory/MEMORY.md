@@ -131,3 +131,5 @@
 - 口径：净成交=成交−退款 >0 且 实留=实收−0.6%×成交 ≤0 → 关（与看板 real_keep 一致）。**「有成交但全退、净成交=0」不算，用户明确不用管、不关**。候选两路：`open_profit_cache`（近 7 天开团，两号）+ DW `v_act_latest`（老链接）；关前实时复核、关后复查 status=5。
 - 云端 root crontab：`5,35 * * * * ... close_zero_profit.py`；状态 `data/close_zero_state.json`、流水 `data/close_zero_log.jsonl`。首次（12-20）关了 50 条（150×47、20×3）。
 - 宿主 venv 没 psycopg2 → DW 查询走 `docker exec qjl-postgres psql`。
+## 企微群机器人推送（wecom_bot.py）
+- 群机器人 webhook 地址存 `data/wecom_bot.json`（不入库、不写笔记）；msgtype=markdown，上限 4096 字节。两块模板：已被停掉的团（`close_zero_state.json`）、高退款率（`high_refund_report.json`）；CLI `--preview/--send-preview/--send-closed/--send-refund/--send-all`。`notify_closed()/notify_high_refund()` 供后续接入。
