@@ -127,6 +127,6 @@
 ## 零利润开团链接巡检（close_zero_profit.py）
 - 结束接龙接口（抓包 2026-12-20 验证）：`PUT /activity-biz/act/opt/open_or_close?actId=<id>&status=5`，body `null`，返回 `{code:200,success:true}`，**幂等**；**没有 `/pc/`**、参数走 query（之前猜的 `/activity-biz/pc/...` + JSON body → 400）。status 5=结束、10=进行中；**结束不可恢复**。
 - 详情帧接口按类型：150→`help_sale_root`、160→`help_sale_child`、20→`open_group_child`；传错报 5204（msg 带 rightType）。
-- 口径：净成交=成交−退款 >0 且 实留=实收−0.6%×成交 ≤0 → 关（与看板 real_keep 一致）。候选两路：`open_profit_cache`（近 7 天开团，两号）+ DW `v_act_latest`（老链接）；关前实时复核、关后复查 status=5。
+- 口径：净成交=成交−退款 >0 且 实留=实收−0.6%×成交 ≤0 → 关（与看板 real_keep 一致）。**「有成交但全退、净成交=0」不算，用户明确不用管、不关**。候选两路：`open_profit_cache`（近 7 天开团，两号）+ DW `v_act_latest`（老链接）；关前实时复核、关后复查 status=5。
 - 云端 root crontab：`5,35 * * * * ... close_zero_profit.py`；状态 `data/close_zero_state.json`、流水 `data/close_zero_log.jsonl`。首次（12-20）关了 50 条（150×47、20×3）。
 - 宿主 venv 没 psycopg2 → DW 查询走 `docker exec qjl-postgres psql`。
