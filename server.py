@@ -1486,6 +1486,15 @@ async def api_promo_confirm(req: PromoConfirmReq):
     }
 
 
+@app.get("/api/shipping/exceptions")
+async def api_shipping_exceptions(days: int = 90, gh_id: str = ""):
+    import shipping_check
+    try:
+        return await asyncio.to_thread(shipping_check.fetch_shipping_exceptions, gh_id, days)
+    except RuntimeError as e:
+        raise HTTPException(400, str(e))
+
+
 @app.get("/api/auto/download")
 async def auto_download(file: str = ""):
     if not file:

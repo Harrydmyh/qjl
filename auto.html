@@ -251,6 +251,7 @@
     <button type="button" class="tab-btn active" data-tab="auto">⚡ 自动开团</button>
     <button type="button" class="tab-btn" data-tab="promo">💬 AI 选品 &amp; 预告</button>
     <button type="button" class="tab-btn" data-tab="coll">📦 合集定时任务</button>
+    <button type="button" class="tab-btn" data-tab="ship">🚚 发货异常</button>
   </div>
 
   <div class="tab-pane active" id="tab-auto">
@@ -453,6 +454,60 @@
     <div id="collEvBox" style="margin-top:10px;"></div>
   </div>
   </div><!-- /#tab-coll -->
+
+  <div class="tab-pane" id="tab-ship">
+  <!-- Shipping Exceptions -->
+  <div class="grid" style="margin-bottom:12px;">
+    <div class="stat-card">
+      <div class="num" id="shUnSent">-</div>
+      <div class="lbl">待发货</div>
+      <div class="sub" id="shPartSent"></div>
+    </div>
+    <div class="stat-card">
+      <div class="num" id="shTimeout" style="color:var(--red,#dc2626);">-</div>
+      <div class="lbl">超时未发货</div>
+      <div class="sub">timeoutPeriod=10</div>
+    </div>
+    <div class="stat-card">
+      <div class="num" id="shAbout" style="color:var(--amber,#d97706);">-</div>
+      <div class="lbl">即将超时</div>
+      <div class="sub">需优先跟进</div>
+    </div>
+    <div class="stat-card">
+      <div class="num" id="shAbn" style="color:#b45309;">-</div>
+      <div class="lbl">物流异常</div>
+      <div class="sub" id="shAbnSub">已剔除取消/全退</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-hdr">
+      <div class="card-title">按供应商汇总 <span class="card-sub" id="shMeta"></span></div>
+      <div class="actions">
+        <select id="shDays" class="mini-select">
+          <option value="30">近 30 天</option>
+          <option value="90" selected>近 90 天</option>
+        </select>
+        <button id="btnRefreshShip" class="btn-link" style="font-size:12px;">刷新</button>
+      </div>
+    </div>
+    <div id="shSupplierBox"><div class="empty">点击「发货异常」标签页加载数据…</div></div>
+  </div>
+
+  <div class="card">
+    <div class="card-hdr">
+      <div class="card-title">
+        异常订单明细（已按单号去重）
+        <span class="card-sub" id="shFilterHint"></span>
+      </div>
+      <div class="actions">
+        <button type="button" id="btnClearShipSup" class="btn-link" style="font-size:12px;display:none;">查看全部供应商</button>
+      </div>
+    </div>
+    <div id="shCatBar" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;"></div>
+    <div id="shOrderBox"><div class="empty">暂无数据</div></div>
+  </div>
+  </div><!-- /#tab-ship -->
 </div>
 
 <script>
@@ -891,6 +946,7 @@ document.addEventListener('DOMContentLoaded', () => {
       btn.classList.add('active');
       const pane = $('tab-' + btn.dataset.tab);
       if (pane) pane.classList.add('active');
+      if (btn.dataset.tab === 'ship' && !shipLoaded) loadShipping();
     };
   });
   // 周报表格默认隐藏，点击展开/收起
@@ -945,7 +1001,121 @@ document.addEventListener('DOMContentLoaded', () => {
   };
   loadPromo();
   loadPromoPool();
+  $('btnRefreshShip').onclick = () => loadShipping();
+  $('shDays').onchange = () => loadShipping();
+  $('btnClearShipSup').onclick = () => { shipFilterSup = ''; renderShippingOrders(); };
 });
+
+// ── Shipping Exceptions Tab ──
+let shipLoaded = false;
+let shipData = null;
+let shipFilterCat = 'all';
+let shipFilterSup = '';
+
+async function loadShipping(){
+  const btn = $('btnRefreshShip');
+  btn.disabled = true; btn.textContent = '拉取中…';
+  $('shSupplierBox').innerHTML = '<div class="empty">正在拉取超时未发货与物流异常订单…</div>';
+  try {
+    const days = $('shDays').value || 90;
+    const r = await api(`/api/shipping/exceptions?days=${encodeURIComponent(days)}`);
+    shipData = r;
+    shipLoaded = true;
+    const st = r.stat || {};
+    $('shUnSent').textContent = st.unSentCount ?? '-';
+    $('shPartSent').textContent = st.partSentCount ? `部分发货 ${st.partSentCount}` : '';
+    $('shTimeout').textContent = st.timedOutCount ?? '-';
+    $('shAbout').textContent = st.aboutToTimeOutCount ?? '-';
+    $('shAbn').textContent = st.abnormalLogisticsCount ?? '-';
+    $('shAbnSub').textContent = `原始 ${st.abnormalRawTotal ?? 0} 单，剔除取消/全退`;
+    $('shMeta').textContent = `· 更新于 ${r.fetchedAt || ''} · 去重后 ${st.dedupTotal ?? 0} 单（剔重 ${st.dupRemoved ?? 0}）· ${(r.suppliers || []).length} 家`;
+    renderShippingCategories();
+    renderShippingSuppliers();
+    renderShippingOrders();
+  } catch(e) {
+    $('shSupplierBox').innerHTML = `<div class="empty" style="color:#dc2626;">${escHtml(e.message || '加载失败')}</div>`;
+  } finally {
+    btn.disabled = false; btn.textContent = '刷新';
+  }
+}
+
+function renderShippingCategories(){
+  const bar = $('shCatBar');
+  const cats = (shipData && shipData.categories) || [];
+  const total = ((shipData && shipData.orders) || []).length;
+  const chips = [{key: 'all', label: '全部', count: total}].concat(cats.filter(c => c.count > 0));
+  bar.innerHTML = chips.map(c => {
+    const active = shipFilterCat === c.key;
+    const bg = active ? '#192620' : '#f1f5f9';
+    const fg = active ? '#fff' : '#334155';
+    return `<button type="button" class="sh-cat-chip" data-cat="${c.key}" style="border:0;border-radius:999px;padding:4px 10px;font-size:11.5px;cursor:pointer;background:${bg};color:${fg};">${escHtml(c.label)} ${c.count}</button>`;
+  }).join('');
+  bar.querySelectorAll('.sh-cat-chip').forEach(b => {
+    b.onclick = () => {
+      shipFilterCat = b.dataset.cat;
+      renderShippingCategories();
+      renderShippingOrders();
+    };
+  });
+}
+
+function renderShippingSuppliers(){
+  const box = $('shSupplierBox');
+  const list = (shipData && shipData.suppliers) || [];
+  if (!list.length) { box.innerHTML = '<div class="empty">当前无超时或物流异常订单</div>'; return; }
+  box.innerHTML = `<div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;font-size:12px;">
+    <thead><tr style="border-bottom:1px solid #e5e7eb;color:#64748b;text-align:left;">
+      <th style="padding:6px;">上游供应商</th>
+      <th style="padding:6px;text-align:center;">严重超时</th>
+      <th style="padding:6px;text-align:center;">其他超时</th>
+      <th style="padding:6px;text-align:center;">未揽收</th>
+      <th style="padding:6px;text-align:center;">其他异常</th>
+      <th style="padding:6px;text-align:center;">合计</th>
+      <th style="padding:6px;text-align:right;">筛选</th>
+    </tr></thead><tbody>` +
+    list.map(sp => `<tr style="border-bottom:1px solid #f1f5f9;">
+      <td style="padding:6px;font-weight:500;">${escHtml(sp.supplier)}</td>
+      <td style="padding:6px;text-align:center;color:${sp.timeout_severe ? '#dc2626' : '#94a3b8'};">${sp.timeout_severe}</td>
+      <td style="padding:6px;text-align:center;color:${sp.timeout_other ? '#ea580c' : '#94a3b8'};">${sp.timeout_other}</td>
+      <td style="padding:6px;text-align:center;color:${sp.abn_uncollected ? '#b45309' : '#94a3b8'};">${sp.abn_uncollected}</td>
+      <td style="padding:6px;text-align:center;color:${sp.abn_other ? '#7c3aed' : '#94a3b8'};">${sp.abn_other}</td>
+      <td style="padding:6px;text-align:center;font-weight:600;">${sp.total}</td>
+      <td style="padding:6px;text-align:right;white-space:nowrap;">
+        <button type="button" class="btn-link sh-filter-sup" data-sup="${escHtml(sp.supplier)}" style="font-size:11px;">看明细</button>
+      </td>
+    </tr>`).join('') + `</tbody></table></div>`;
+  box.querySelectorAll('.sh-filter-sup').forEach(b => {
+    b.onclick = () => { shipFilterSup = b.dataset.sup; renderShippingOrders(); };
+  });
+}
+
+function renderShippingOrders(){
+  const box = $('shOrderBox');
+  if (!shipData) { box.innerHTML = '<div class="empty">暂无数据</div>'; return; }
+  let rows = shipData.orders || [];
+  if (shipFilterCat !== 'all') rows = rows.filter(o => o.category === shipFilterCat);
+  if (shipFilterSup) rows = rows.filter(o => o.supplier === shipFilterSup);
+  $('shFilterHint').textContent = (shipFilterSup ? `· ${shipFilterSup} ` : '') + `· 显示 ${rows.length} 单`;
+  $('btnClearShipSup').style.display = shipFilterSup ? 'inline-block' : 'none';
+  if (!rows.length) { box.innerHTML = '<div class="empty">该条件下无订单</div>'; return; }
+  box.innerHTML = `<div style="max-height:420px;overflow-y:auto;">` + rows.map(o => {
+    const isT = o.source === 'timeout';
+    const badgeColor = o.category === 'timeout_severe' ? '#dc2626' : isT ? '#ea580c' : o.category === 'abn_uncollected' ? '#b45309' : '#7c3aed';
+    return `<div style="padding:8px 10px;border-bottom:1px solid #f1f5f9;font-size:12px;">
+      <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+        <span style="font-weight:600;">${escHtml(o.supplier)} · <span style="color:#ef4444;">¥${o.payYuan}</span></span>
+        <span style="color:${badgeColor};font-weight:600;">
+          ${escHtml(o.categoryLabel)}${isT && o.overdueHours ? ` · 超 ${o.overdueHours}h` : ''}${o.alsoTimeout ? '（且超时）' : ''}
+        </span>
+      </div>
+      <div style="color:#334155;margin-top:2px;">${escHtml(o.goods)}</div>
+      <div style="color:#64748b;font-size:11px;margin-top:2px;">
+        单号 ${escHtml(o.orderNo)} · 下单 ${escHtml(o.takePartTime)}${o.deadline ? ` · 截止 ${escHtml(o.deadline)}` : ''}${o.logisticsNo ? ` · ${escHtml(o.logisticsCompany)} ${escHtml(o.logisticsNo)}` : ''}
+      </div>
+      ${!isT && o.trackContext ? `<div style="color:#92400e;font-size:11px;margin-top:2px;">轨迹：${escHtml(o.trackContext)} ${escHtml(o.trackTime)}</div>` : ''}
+    </div>`;
+  }).join('') + `</div>`;
+}
 async function loadReports(){
   try {
     const r = await api('/api/auto/reports');
